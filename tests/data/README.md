@@ -1,11 +1,13 @@
 # References of the print encoder
 
 `make test` draws six synthetic pages (`tests/test_encoder.c`: text and
-lines, gray, heavy page; A4 and Letter), encodes them with `src/lilo2.c` as
-the application does, and checks them (`tests/test_encoder.py`):
+lines, gray, heavy page; A4 and Letter), encodes each of them with
+`src/lilo2.c` as the application does, without and then with toner save
+(`NAME-save`), and checks the twelve streams (`tests/test_encoder.py`):
 
 - `build/lilo2check` finds the stream well formed, with the right paper, size
   and number of bands;
+- the job header says whether toner is saved;
 - the share of black dots and every dot it decodes are the expected ones;
 - the stream is, byte for byte, the reference one.
 
@@ -22,6 +24,39 @@ accepts it.
 The first references have to be written on Linux. Until the file is
 committed, `make test` runs all the other checks, prints a warning that the
 byte-for-byte comparison is skipped, and still succeeds.
+
+## Pending references
+
+A line of `lilo2.sha256` may hold `pending` in place of the SHA-256:
+
+```
+pending  a4-text-save.prn
+```
+
+It is for a new test page whose reference cannot be written where the page is
+added (no C compiler there). `make test` makes all the other checks on that
+page, then prints a warning and the line that the build gives, and does not
+fail for it. Every other line is compared as usual, and a page with no line at
+all fails.
+
+The toner save pages (`*-save`) are pending. To write their references, take
+the lines that a build prints under "byte-for-byte comparison SKIPPED" and put
+each one in place of its `pending` line:
+
+1. on GitHub, push the commit to the `dev` branch: the "OpenWrt" workflow then
+   runs the tests, and the step "Run the tests under qemu" of its three "test"
+   jobs prints the lines. The "Package" workflow does not run on a push to
+   `dev`; started by hand on that branch (Actions, "Package", "Run workflow"),
+   it prints them in the step "Build and test the package", on amd64 and
+   arm64;
+2. all the jobs must print the same lines;
+3. copy them into `lilo2.sha256` and commit. `make test` then compares these
+   pages too, and the warning is gone.
+
+On a Linux machine, `make references` writes them directly, as below.
+
+A pending reference checks the dots, not the bytes: it is to be replaced
+before the change goes to `main`.
 
 ## Writing the references
 

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * sp211_state - the fields of the MQTT state message that need no PAPPL:
- * supplies, counters, power and times (docs/MQTT.md). The rest of the
- * message is written by sp211_mqtt.c. Tested in tests/test_status.c.
+ * supplies, counters, toner save, power and times (docs/MQTT.md). The rest of
+ * the message is written by sp211_mqtt.c. Tested in tests/test_status.c.
  */
 #ifndef SP211_STATE_H
 #define SP211_STATE_H
@@ -24,6 +24,9 @@ const char *sp211_state_toner(int percent);
 /* Appends ,"toner":...,"toner_state":...,"pages_total":...,"misfeeds":...
  * A value not read yet is null. */
 void sp211_state_supplies(sp211_buf *b, const sp211_app_status *st);
+
+/* Appends ,"toner_save":"ON" or "OFF": the printer's toner save setting. */
+void sp211_state_toner_save(sp211_buf *b, bool on);
 
 /* Appends ,"power":...,"linked":...,"auto_on":...,"auto_off":...,"delay":...,
  * "off_at":... busy: as for sp211_power_off_at(). */

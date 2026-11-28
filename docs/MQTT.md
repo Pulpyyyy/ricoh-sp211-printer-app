@@ -13,8 +13,8 @@ and `MQTT_DISCOVERY=no` stops them.
 
 What it gives, on top of IPP: the current job and the last one with its
 result, the printer's page counter and paper misfeeds, its own test and
-maintenance pages, and a power state with auto power on and auto power off
-that a smart plug can follow.
+maintenance pages, the toner save setting, and a power state with auto power
+on and auto power off that a smart plug can follow.
 
 ## Setting it up
 
@@ -205,6 +205,7 @@ log usually says more.
 | `BASE/set/auto_off` | listened to | | `ON` or `OFF` |
 | `BASE/set/delay` | listened to | | minutes, `1` to `240` |
 | `BASE/set/print` | listened to | | `test` or `maintenance` |
+| `BASE/set/toner_save` | listened to | | `ON` or `OFF` |
 
 Messages are sent with QoS 1. `BASE/availability` says whether the
 application is running; whether the printer answers is `online` in the
@@ -219,6 +220,7 @@ state.
 {"state": "idle", "reasons": ["toner-low-warning"], "problem": true, "message": "",
  "accepting": true, "active": 0, "online": true,
  "toner": 9, "toner_state": "low", "pages_total": 205, "misfeeds": 6,
+ "toner_save": "OFF",
  "job": null,
  "last_job": {"id": 12, "name": "invoice.pdf", "state": "completed", "pages": 2,
               "time": "2026-11-25T20:01:18+00:00"},
@@ -239,6 +241,7 @@ state.
 | `toner_state` | string | `ok`, `low` (10 % or less), `empty` (0 %), `unknown`. |
 | `pages_total` | number or null | the printer's own lifetime page counter. |
 | `misfeeds` | number or null | the printer's paper misfeed counter, read at start-up and after each job. |
+| `toner_save` | `ON` or `OFF` | the printer's toner save setting, `OFF` unless turned on, here or in the web interface. It is what a job of `normal` quality gets, not what the job printing uses: see [Toner save](../README.md#toner-save). |
 | `job` | object or null | the job printing, or the oldest one waiting: `id`, `name` (document name), `state` (`pending`, `pending_held`, `processing`, `processing_stopped`), `pages` (pages printed so far). null when there is none. |
 | `last_job` | object or null | the last finished job: `id`, `name`, `state` (`completed`, `canceled`, `aborted`), `pages`, `time` (when it finished, ISO 8601 in UTC). Taken from the application's own job history, not from the printer. |
 | `power` | `ON` or `OFF` | the power the printer has or should have; see [Power](#power). |
@@ -261,6 +264,7 @@ The new state follows within 2 s.
 | `BASE/set/auto_off` | `ON`, `OFF` | Auto power off after `delay` minutes without a job. Kept across restarts. |
 | `BASE/set/delay` | `1` to `240` | Minutes for auto power off; a decimal is rounded, a value outside the range is brought into it. Kept across restarts. |
 | `BASE/set/print` | `test`, `maintenance` | The printer prints its own test page, or its maintenance page (counters, misfeeds, firmware), about 10 s after it is asked to. If the printer is off, the request counts as a job: auto power on switches it on. The page is asked for as soon as the printer answers and has nothing else to print; after 3 minutes without that, the request is dropped and the log says why. Waiting for a printer that is off, and switching it on, is implemented but not tested on the printer yet. |
+| `BASE/set/toner_save` | `ON`, `OFF` | Changes the printer's [toner save](../README.md#toner-save) setting, the same one as in the web interface, kept across restarts in the application's state file (not in `sp211-mqtt.conf`). It applies to the jobs that start afterwards: `print-quality=draft` saves toner and `high` does not, whatever the setting. Not tried on paper yet. |
 
 Examples:
 
@@ -342,6 +346,7 @@ whatever it is renamed to.
 | Power-off time | sensor, timestamp | `power_countdown` | `off_at` |
 | Print test page | button | `print_test_page` | `set/print` `test` |
 | Print maintenance page | button | `print_maintenance_page` | `set/print` `maintenance` |
+| Toner save | switch | `toner_save` | `toner_save`, `set/toner_save` |
 
 All are unavailable while `BASE/availability` is `offline`.
 

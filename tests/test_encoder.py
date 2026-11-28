@@ -7,6 +7,11 @@ decoded by build/lilo2check, which must find the right page: size, bands,
 share of black dots, and the very dots expected. The stream must also be, byte
 for byte, the one whose SHA-256 is in tests/data/lilo2.sha256.
 
+Each page is encoded without and with toner save (NAME-save). A reference may
+be "pending" instead of a SHA-256, for a page whose reference is not written
+yet: the page is checked as the others and its SHA-256 is printed, but not
+compared.
+
     make test          check
     make references    write tests/data/lilo2.sha256 (see tests/data/README.md)
 """
@@ -32,8 +37,13 @@ PAGES = {
     "text": (5.0, 20.0),
     "gray": (40.0, 55.0),
     "heavy": (40.0, 55.0),
+    "text-save": (5.0, 11.0),
+    "gray-save": (25.0, 35.0),
+    "heavy-save": (25.0, 35.0),
 }
 CASES = [f"{paper}-{page}" for paper in PAPERS for page in PAGES]
+# byte of the job header (GDIJ, at the start of the stream) for toner save
+GDIJ_TONER_SAVE = 12
 
 REPORT = re.compile(
     r"page 1: paper (\d+) tray (\d+) media (\d+), (\d+)x(\d+) dots, "
@@ -57,7 +67,7 @@ def black_dots(pbm):
 
 def check_page(name):
     """Decodes one stream, checks the page, returns the stream's SHA-256."""
-    paper, page = name.split("-")
+    paper, page = name.split("-", 1)
     code, width, height, bands = PAPERS[paper]
     low, high = PAGES[page]
     base = os.path.join(OUT, name)
@@ -77,6 +87,11 @@ def check_page(name):
     if got != want:
         raise Failure("paper, tray, media, width, height, bands read, bands "
                       f"announced, lines: got {got}, expected {want}")
+
+    saves = int(page.endswith("-save"))
+    flag = read(base + ".prn")[GDIJ_TONER_SAVE]
+    if flag != saves:
+        raise Failure(f"toner save in the job header: {flag}, expected {saves}")
 
     expected = read(base + ".pbm")
     share = 100.0 * black_dots(expected) / (width * height)
@@ -150,8 +165,9 @@ def main():
         return 0
 
     references = read_references()
+    pending = [name for name in CASES if references.get(name) == "pending"]
     for name in CASES:
-        if references.get(name) != digests[name]:
+        if name not in pending and references.get(name) != digests[name]:
             failures += 1
             print(f"FAIL {name}: stream changed\n"
                   f"  reference {references.get(name, '(none)')}\n"
@@ -160,6 +176,12 @@ def main():
     for name in sorted(set(references) - set(CASES)):
         failures += 1
         print(f"FAIL {name}: reference without a test page", file=sys.stderr)
+    if pending:
+        print(f"WARNING: byte-for-byte comparison SKIPPED for {len(pending)} "
+              'pages, "pending" in tests/data/lilo2.sha256.')
+        print("See tests/data/README.md. SHA-256 of this build:")
+        for name in pending:
+            print(f"{digests[name]}  {name}.prn")
     print(f"encoder: {len(CASES)} pages, {failures} failures")
     return 1 if failures else 0
 

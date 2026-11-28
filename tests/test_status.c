@@ -576,6 +576,37 @@ static void test_mqtt_settings_path(void) {
   CHECK(settings_path_is("", "/tmp/spool", "/tmp/spool/sp211-mqtt.conf"));
 }
 
+static void test_toner_save(void) {
+  /* draft saves toner, whatever the job and the printer say */
+  CHECK(sp211_toner_save(SP211_QUALITY_DRAFT, NULL, 0) == 1);
+  CHECK(sp211_toner_save(SP211_QUALITY_DRAFT, "false", 0) == 1);
+  CHECK(sp211_toner_save(SP211_QUALITY_DRAFT, NULL, 1) == 1);
+  /* high does not */
+  CHECK(sp211_toner_save(SP211_QUALITY_HIGH, NULL, 1) == 0);
+  CHECK(sp211_toner_save(SP211_QUALITY_HIGH, "true", 1) == 0);
+  /* normal follows the printer's setting */
+  CHECK(sp211_toner_save(SP211_QUALITY_NORMAL, NULL, 0) == 0);
+  CHECK(sp211_toner_save(SP211_QUALITY_NORMAL, NULL, 1) == 1);
+  /* unless the job has its own "toner-save" */
+  CHECK(sp211_toner_save(SP211_QUALITY_NORMAL, "true", 0) == 1);
+  CHECK(sp211_toner_save(SP211_QUALITY_NORMAL, "false", 1) == 0);
+  /* a value that is not a boolean is ignored */
+  CHECK(sp211_toner_save(SP211_QUALITY_NORMAL, "", 1) == 1);
+  CHECK(sp211_toner_save(SP211_QUALITY_NORMAL, "maybe", 0) == 0);
+  CHECK(sp211_toner_save(SP211_QUALITY_NORMAL, "maybe", 1) == 1);
+  /* no quality at all: as normal */
+  CHECK(sp211_toner_save(0, NULL, 0) == 0);
+  CHECK(sp211_toner_save(0, NULL, 1) == 1);
+
+  sp211_buf b = {0};
+  sp211_state_toner_save(&b, false);
+  CHECK(!strcmp(sp211_buf_text(&b), ",\"toner_save\":\"OFF\""));
+  sp211_buf_free(&b);
+  sp211_state_toner_save(&b, true);
+  CHECK(!strcmp(sp211_buf_text(&b), ",\"toner_save\":\"ON\""));
+  sp211_buf_free(&b);
+}
+
 int main(void) {
   from_hex(IDLE_HEX, IDLE, 64);
   from_hex(PAPER_OUT_HEX, PAPER_OUT, 64);
@@ -593,6 +624,7 @@ int main(void) {
   test_config_values();
   test_default_file();
   test_mqtt_settings_path();
+  test_toner_save();
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

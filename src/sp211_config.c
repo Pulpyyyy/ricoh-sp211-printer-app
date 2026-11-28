@@ -40,6 +40,13 @@ int sp211_parse_bool(const char *s, int dflt) {
   return -1;
 }
 
+int sp211_toner_save(int print_quality, const char *job_value, int printer_default) {
+  if (print_quality == SP211_QUALITY_DRAFT) return 1;
+  if (print_quality == SP211_QUALITY_HIGH) return 0;
+  int v = sp211_parse_bool(job_value, printer_default != 0);
+  return v < 0 ? printer_default != 0 : v;
+}
+
 void sp211_mqtt_settings_path(const char *state_file, const char *spool_dir, char *out,
                               size_t size) {
   static const char name[] = "sp211-mqtt.conf";

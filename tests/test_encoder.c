@@ -4,7 +4,8 @@
  *
  *   test_encoder DIR
  *
- * draws synthetic pages and writes, for each of them,
+ * draws synthetic pages and writes, for each of them, without and then with
+ * toner save (NAME then ends in "-save"),
  *   DIR/NAME.prn   a one-page job, set up as sp211-printer-app sets it up
  *   DIR/NAME.pbm   the dots the printer must get, in the layout of lilo2check
  *
@@ -124,8 +125,8 @@ static FILE *create(const char *dir, const char *prefix, const char *page,
 
 /* The halftoning rule applied here, apart from the encoder: a dot is printed
  * where the ink value reaches the threshold. Lines are padded to a multiple
- * of 128 dots, as in the stream. */
-static int write_expected(FILE *f, const canvas_t *c) {
+ * of 128 dots, as in the stream. Toner save halves the ink values first. */
+static int write_expected(FILE *f, const canvas_t *c, int toner_save) {
   unsigned W = (c->w + 127) / 128 * 128;
   unsigned char *row = malloc(W / 8);
   if (!row) return 0;
@@ -133,7 +134,7 @@ static int write_expected(FILE *f, const canvas_t *c) {
   for (unsigned y = 0; y < c->h; y++) {
     memset(row, 0, W / 8);
     for (unsigned x = 0; x < c->w; x++) {
-      unsigned v = c->ink[(size_t)y * c->w + x];
+      unsigned v = c->ink[(size_t)y * c->w + x] >> (toner_save ? 1 : 0);
       if (v && v >= sp_dither[y % 24][x % 24]) row[x / 8] |= (unsigned char)(0x80 >> x % 8);
     }
     fwrite(row, 1, W / 8, f);
@@ -142,12 +143,14 @@ static int write_expected(FILE *f, const canvas_t *c) {
   return !ferror(f);
 }
 
-static int write_job(FILE *f, const canvas_t *c, const paper_t *paper) {
+static int write_job(FILE *f, const canvas_t *c, const paper_t *paper,
+                     int toner_save) {
   lilo2_buf out = {0};
 
   /* nothing here depends on the clock or on the user running the test */
   lilo2_job job = {0};
   job.copies = 1;
+  job.toner_save = toner_save;
   job.ctime = 1700000000;
   job.title = "encoder test";
   job.user = "test";
@@ -164,6 +167,7 @@ static int write_job(FILE *f, const canvas_t *c, const paper_t *paper) {
   pg.media = lilo2_media_code("PlainRecycled");
   pg.flags = LILO2_PAGE_NORMAL;
   pg.pageno = 1;
+  pg.toner_save = toner_save;
   if (lilo2_page_begin(&pg, &out) != 0) {
     lilo2_buf_free(&out);
     return 0;
@@ -194,16 +198,22 @@ int main(int argc, char *argv[]) {
       }
       pages[n].draw(&c);
 
-      FILE *prn = create(argv[1], papers[p].prefix, pages[n].name, "prn");
-      FILE *pbm = create(argv[1], papers[p].prefix, pages[n].name, "pbm");
-      int ok = prn && pbm && write_job(prn, &c, &papers[p]) && write_expected(pbm, &c);
-      if (prn && fclose(prn)) ok = 0;
-      if (pbm && fclose(pbm)) ok = 0;
-      free(c.ink);
-      if (!ok) {
-        fprintf(stderr, "cannot write page %s-%s\n", papers[p].prefix, pages[n].name);
-        return 1;
+      for (int save = 0; save <= 1; save++) {
+        char name[32];
+        snprintf(name, sizeof name, "%s%s", pages[n].name, save ? "-save" : "");
+        FILE *prn = create(argv[1], papers[p].prefix, name, "prn");
+        FILE *pbm = create(argv[1], papers[p].prefix, name, "pbm");
+        int ok = prn && pbm && write_job(prn, &c, &papers[p], save) &&
+                 write_expected(pbm, &c, save);
+        if (prn && fclose(prn)) ok = 0;
+        if (pbm && fclose(pbm)) ok = 0;
+        if (!ok) {
+          fprintf(stderr, "cannot write page %s-%s\n", papers[p].prefix, name);
+          free(c.ink);
+          return 1;
+        }
       }
+      free(c.ink);
     }
   }
   return 0;
