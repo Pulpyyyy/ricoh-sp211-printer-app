@@ -12,6 +12,10 @@
 # libmosquitto (libmosquitto-dev) for MQTT, optional.
 # PAPPL is under Apache-2.0, so the binary is distributed under
 # GPL-3.0-or-later (see NOTICE.md).
+#
+# To cross-compile, set CC and PKG_CONFIG to the target's tools. CPPFLAGS,
+# CFLAGS and LDFLAGS are honoured. "make test" runs what it builds, so it needs
+# a build for the machine it runs on.
 
 JBIG    = third_party/jbigkit
 ENCODER = src/lilo2.c $(JBIG)/jbig.c $(JBIG)/jbig_ar.c
@@ -22,6 +26,7 @@ HEADERS = src/lilo2.h src/dither_matrix.h src/sp211_status.h src/sp211_usb.h \
           src/sp211_config.h src/sp211_usbdev.h src/sp211_state.h
 
 CFLAGS  ?= -O2 -Wall -Wextra
+PKG_CONFIG ?= pkg-config
 
 # The version the application announces over IPP and MQTT. The package build
 # passes its own (packaging/build-deb.sh). make does not see a change of
@@ -29,16 +34,16 @@ CFLAGS  ?= -O2 -Wall -Wextra
 VERSION ?= 0.2
 VERSION_CFLAGS = -DSP211_APP_VERSION='"$(VERSION)"'
 
-PAPPL_CFLAGS = $(shell pkg-config --cflags pappl 2>/dev/null)
-PAPPL_LIBS   = $(shell pkg-config --libs pappl 2>/dev/null || echo -lpappl -lcups)
-USB_CFLAGS   = -DHAVE_LIBUSB $(shell pkg-config --cflags libusb-1.0 2>/dev/null)
-USB_LIBS     = $(shell pkg-config --libs libusb-1.0 2>/dev/null || echo -lusb-1.0)
+PAPPL_CFLAGS = $(shell $(PKG_CONFIG) --cflags pappl 2>/dev/null)
+PAPPL_LIBS   = $(shell $(PKG_CONFIG) --libs pappl 2>/dev/null || echo -lpappl -lcups)
+USB_CFLAGS   = -DHAVE_LIBUSB $(shell $(PKG_CONFIG) --cflags libusb-1.0 2>/dev/null)
+USB_LIBS     = $(shell $(PKG_CONFIG) --libs libusb-1.0 2>/dev/null || echo -lusb-1.0)
 # MQTT for Home Assistant (Debian/Ubuntu: libmosquitto-dev). Left out when the
 # library is missing; MQTT=no leaves it out, MQTT=yes requires it.
-MQTT ?= $(shell pkg-config --exists libmosquitto 2>/dev/null && echo yes || echo no)
+MQTT ?= $(shell $(PKG_CONFIG) --exists libmosquitto 2>/dev/null && echo yes || echo no)
 ifeq ($(MQTT),yes)
-MQTT_CFLAGS  = -DHAVE_MOSQUITTO $(shell pkg-config --cflags libmosquitto 2>/dev/null)
-MQTT_LIBS    = $(shell pkg-config --libs libmosquitto 2>/dev/null || echo -lmosquitto)
+MQTT_CFLAGS  = -DHAVE_MOSQUITTO $(shell $(PKG_CONFIG) --cflags libmosquitto 2>/dev/null)
+MQTT_LIBS    = $(shell $(PKG_CONFIG) --libs libmosquitto 2>/dev/null || echo -lmosquitto)
 endif
 
 all: build/sp211-printer-app build/lilo2check
@@ -48,25 +53,25 @@ APP_SRC = src/sp211-printer-app.c src/sp211_mqtt.c src/sp211_usbdev.c
 build/sp211-printer-app: $(APP_SRC) $(ENCODER) $(STATUS) $(HEADERS)
 	mkdir -p build
 	$(CC) $(CFLAGS) $(VERSION_CFLAGS) -Isrc -I$(JBIG) $(PAPPL_CFLAGS) $(USB_CFLAGS) \
-	    $(MQTT_CFLAGS) -o $@ \
+	    $(MQTT_CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ \
 	    $(APP_SRC) $(ENCODER) $(STATUS) \
 	    $(PAPPL_LIBS) $(USB_LIBS) $(MQTT_LIBS) -lpthread
 
 # Decodes a printer stream and reports what is on each page.
 build/lilo2check: tools/lilo2check.c $(JBIG)/jbig.c $(JBIG)/jbig_ar.c
 	mkdir -p build
-	$(CC) $(CFLAGS) -I$(JBIG) -o $@ tools/lilo2check.c $(JBIG)/jbig.c $(JBIG)/jbig_ar.c
+	$(CC) $(CFLAGS) -I$(JBIG) $(CPPFLAGS) $(LDFLAGS) -o $@ tools/lilo2check.c $(JBIG)/jbig.c $(JBIG)/jbig_ar.c
 
 # Unit tests: no printer, no PAPPL, no libusb.
 build/test_status: tests/test_status.c $(STATUS) $(HEADERS)
 	mkdir -p build
-	$(CC) $(CFLAGS) -Isrc -o $@ tests/test_status.c $(STATUS)
+	$(CC) $(CFLAGS) -Isrc $(CPPFLAGS) $(LDFLAGS) -o $@ tests/test_status.c $(STATUS)
 
 # Regression test of the print encoder: test pages, decoded by lilo2check and
 # compared with the references in tests/data/.
 build/test_encoder: tests/test_encoder.c $(ENCODER) src/lilo2.h src/dither_matrix.h
 	mkdir -p build
-	$(CC) $(CFLAGS) -Isrc -I$(JBIG) -o $@ tests/test_encoder.c $(ENCODER)
+	$(CC) $(CFLAGS) -Isrc -I$(JBIG) $(CPPFLAGS) $(LDFLAGS) -o $@ tests/test_encoder.c $(ENCODER)
 
 test: build/test_status build/test_encoder build/lilo2check
 	./build/test_status
