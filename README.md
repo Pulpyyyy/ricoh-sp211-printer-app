@@ -11,6 +11,9 @@ Home Assistant print to it and read its status without any driver.
   `marker-levels`), toner low and empty, the printer's own page counter
   (`printer-impressions-completed`), its firmware version, and "stopped"
   while the printer cannot be reached.
+- **Saves toner** on request (not tried on paper yet): a setting of the
+  printer, off by default, or the draft quality of one job; see
+  [Toner save](#toner-save).
 - **Publishes the printer over MQTT** (optional), for any MQTT client, with
   Home Assistant discovery: jobs, counters, misfeeds, test pages, and a
   power state that a smart plug can follow, to switch the printer on when a
@@ -185,6 +188,39 @@ allow-interfaces=br-lan
 
 Run a single mDNS responder: do not run umdns next to Avahi.
 
+### Toner save
+
+**Not tried on paper yet:** what the pages look like, and how much toner they
+use, are to be verified on the printer.
+
+The encoder can halve every ink value before it makes the dots, and says so
+in the job header: black becomes about half of the dots, and grays are
+lighter. Two things choose it:
+
+- **the printer's setting**, off by default: the `toner-save` box on the
+  "Printing Defaults" page of the web interface, the "Toner save" switch over
+  MQTT and in Home Assistant, or `toner-save-default` over IPP. It is kept in
+  the state file, across restarts;
+- **the print quality of each job**, the standard IPP attribute
+  `print-quality`, which print dialogs may show as "Quality":
+
+| `print-quality` | Toner save |
+|---|---|
+| `draft` | on |
+| `normal` | the printer's setting |
+| `high` | off |
+
+A job that names no quality takes the printer's default quality, "Print
+Quality" on the same web page (`normal` unless you change it): set to
+`draft` or `high`, it decides for such jobs whatever the box says. PAPPL
+announces the three values in `print-quality-supported`. It also accepts `toner-save` (`true` or
+`false`) as a job attribute, which then replaces the setting for a `normal`
+job.
+
+The choice is made when a job starts and holds for all its pages. A document
+already in the printer's own format (`application/vnd.ricoh-lilo2`) is sent
+unchanged.
+
 ### MQTT
 
 Set the broker in `/etc/default/sp211-printer-app` (`MQTT_HOST`, and
@@ -217,6 +253,7 @@ MQTT integration, with:
   result;
 - the page counter and the paper misfeeds;
 - buttons for the printer's test and maintenance pages;
+- a "Toner save" switch, the printer's [toner save](#toner-save) setting;
 - a power switch, with auto power on when a document arrives and auto power
   off after a delay; the blueprint
   [`homeassistant/blueprints/sp211_power.yaml`](homeassistant/blueprints/sp211_power.yaml)
@@ -243,6 +280,7 @@ Tested on one printer: Ricoh SP 211, firmware V1.06, Debian 13, PAPPL 1.3.1.
 | MQTT: device, jobs, counters | verified: device and entities in Home Assistant, last job, page counter, misfeeds |
 | MQTT: test and maintenance pages | verified: both printed on request, printer on; waiting for a printer that is off, and switching it on: implemented, not tested on the printer yet |
 | MQTT: auto power on and off through the blueprint | verified: auto power off after the delay; a job sent from Windows with the printer off switched it on and printed, 20 s after it was sent |
+| Toner save: printer setting (web interface, MQTT, Home Assistant) and `print-quality=draft` | implemented, not tested on paper |
 | Out of paper | not yet: the printer only reports it during a job |
 | 1200×600 dpi, manual duplex | not supported yet |
 | Cover open, jams in progress | not available: the printer does not transmit them |
