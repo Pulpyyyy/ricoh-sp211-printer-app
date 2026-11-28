@@ -34,8 +34,100 @@ Everything else comes from the official feeds: OpenSSL, zlib and libusb
 - **Stack size.** On musl, a thread gets 128 KiB of stack by default. The
   program is linked with `-Wl,-z,stack-size=1048576`: musl then gives 1 MiB
   to every thread created without an explicit size, PAPPL's included.
-- **Not in the package yet:** the procd service, the UCI configuration and
-  `/etc/cups/ssl`. Installing the package starts nothing.
+- **Service.** The package installs a procd service, which OpenWrt enables
+  and starts at installation. See "Service and settings" below.
+
+## Service and settings
+
+Files installed by `sp211-printer-app`, besides the program (sources in
+`sp211-printer-app/files/`):
+
+| File | What it is |
+|---|---|
+| `/etc/init.d/sp211-printer-app` | The procd service. |
+| `/etc/config/sp211-printer-app` | The settings (UCI), mode 0600. |
+| `/lib/upgrade/keep.d/sp211-printer-app` | What `sysupgrade` keeps: `/etc/sp211-printer-app/` and `/etc/cups/ssl/`. |
+
+The service runs the command line of the Debian systemd service, with two
+differences:
+
+- **State in flash.** It adds
+  `-o state-file=/etc/sp211-printer-app/sp211-printer-app.state`. The
+  printer added in the web interface, and `sp211-mqtt.conf` (the MQTT power
+  settings, kept next to the state file), survive a reboot.
+- **Spool in RAM.** The spool, `/var/lib/sp211-printer-app`, is in RAM
+  (`/var` is `/tmp` on OpenWrt) and is created at each start. The
+  `spool_directory` option moves it, for example to a USB key mounted from
+  `/etc/config/fstab`. That directory must exist: the service does not create
+  it, so that nothing is written to the flash when the key is missing. It
+  then starts when the key is mounted.
+
+At each start it also creates `/etc/cups/ssl` (mode 700), where PAPPL keeps
+its TLS certificate, as the Debian package's `postinst` does. procd restarts
+the program 5 s after it stops, and gives up after 5 stops in a row that come
+less than an hour after a start. Its output goes to the system log:
+`logread -e sp211-printer-app`.
+
+The UCI file has two sections:
+
+- `main`: `spool_directory`, `server_port` (default 631) and `log_level`
+  (default `info`).
+- `mqtt`: the settings of `/etc/default/sp211-printer-app` in the Debian
+  package, with the same names in lower case (`mqtt_host` for `MQTT_HOST`).
+  Each option that is set and not empty goes to the program as the
+  environment variable of that name. The program's defaults apply to the
+  others. The settings are described in `docs/MQTT.md`.
+
+```sh
+uci set sp211-printer-app.mqtt.mqtt_host='192.168.1.52'
+uci set sp211-printer-app.mqtt.mqtt_username='sp211'
+uci set sp211-printer-app.mqtt.mqtt_password='secret'
+uci commit sp211-printer-app
+reload_config
+```
+
+`reload_config` restarts the service if its settings changed; LuCI does
+this by itself. After editing the file by hand, run
+`/etc/init.d/sp211-printer-app reload`. `uci commit` rewrites the file
+without its comments.
+
+`check-settings.sh` checks that the names of the Debian file, of the procd
+script and of the `mqtt` section are the same. It needs only a POSIX shell,
+so it can run in CI: `sh packaging/openwrt/check-settings.sh`.
+
+### Firewall
+
+The package adds no firewall rule. PAPPL listens on every address of the
+device. Clients need:
+
+- **631/tcp**: IPP, IPPS and the web interface.
+- **5353/udp**: mDNS (Avahi), so that clients find the printer.
+
+Open them **on the LAN only, never on the WAN**. In OpenWrt's default
+firewall configuration, the `lan` zone accepts input, so nothing has to be
+added there. If the LAN zone of the device rejects input, these rules open
+the two ports for it alone (not applied by the package):
+
+```sh
+uci add firewall rule
+uci set firewall.@rule[-1].name='Allow-IPP-LAN'
+uci set firewall.@rule[-1].src='lan'
+uci set firewall.@rule[-1].proto='tcp'
+uci set firewall.@rule[-1].dest_port='631'
+uci set firewall.@rule[-1].target='ACCEPT'
+uci add firewall rule
+uci set firewall.@rule[-1].name='Allow-mDNS-LAN'
+uci set firewall.@rule[-1].src='lan'
+uci set firewall.@rule[-1].proto='udp'
+uci set firewall.@rule[-1].dest_port='5353'
+uci set firewall.@rule[-1].target='ACCEPT'
+uci commit firewall
+service firewall restart
+```
+
+`allow-interfaces=br-lan` in `/etc/avahi/avahi-daemon.conf` keeps Avahi on
+the LAN (`br-lan` is the usual name of the LAN bridge). Run a single mDNS
+responder: not umdns next to Avahi.
 
 ## Building
 

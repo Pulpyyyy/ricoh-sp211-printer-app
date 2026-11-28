@@ -1,0 +1,4 @@
+# Kept by sysupgrade: the state of the printers and the MQTT power settings,
+# and the TLS certificate of IPPS and HTTPS (clients keep trusting it).
+/etc/sp211-printer-app/
+/etc/cups/ssl/

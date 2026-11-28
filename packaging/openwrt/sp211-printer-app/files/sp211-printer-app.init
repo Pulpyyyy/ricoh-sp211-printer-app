@@ -1,0 +1,86 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# procd service of the Ricoh SP 211 Printer Application on OpenWrt.
+# The settings are in /etc/config/sp211-printer-app (UCI). After a change:
+#   /etc/init.d/sp211-printer-app reload
+# (or "reload_config" after "uci commit"; LuCI does it itself). The log goes
+# to the system log: logread -e sp211-printer-app
+#
+# The command line is that of the Debian systemd service, plus a state file
+# in flash: /var is in RAM on OpenWrt, and the printer added in the web
+# interface and the MQTT power settings (sp211-mqtt.conf, kept next to the
+# state file) would be lost at every reboot.
+
+USE_PROCD=1
+START=95
+STOP=10
+
+NAME=sp211-printer-app
+PROG=/usr/bin/sp211-printer-app
+STATE_DIR=/etc/sp211-printer-app
+DEFAULT_SPOOL=/var/lib/sp211-printer-app
+
+# The settings passed to the program as environment variables, the names of
+# /etc/default/sp211-printer-app in the Debian package. Each one is the
+# option of the same name in lower case in the "mqtt" section of the UCI file
+# (mqtt_host for MQTT_HOST). An option that is not set or empty is not
+# passed: the program's default applies. Kept in step with the Debian file by
+# packaging/openwrt/check-settings.sh.
+SETTINGS="MQTT_HOST MQTT_PORT MQTT_USERNAME MQTT_PASSWORD
+	MQTT_TLS MQTT_CA_FILE MQTT_CERT_FILE MQTT_KEY_FILE MQTT_TLS_INSECURE
+	MQTT_DISCOVERY MQTT_DISCOVERY_PREFIX
+	MQTT_TOPIC PRINTER_WEB_URL"
+
+start_service() {
+	local spool port log_level var value
+
+	config_load "$NAME"
+	config_get spool main spool_directory "$DEFAULT_SPOOL"
+	config_get port main server_port 631
+	config_get log_level main log_level info
+
+	# The default spool is in RAM, recreated at each boot. Another one (a USB
+	# key) must exist already: creating it here would write to the flash when
+	# the key is not mounted. The service then starts when the key's mount
+	# point (from /etc/config/fstab) appears.
+	if [ "$spool" = "$DEFAULT_SPOOL" ]; then
+		mkdir -p "$spool" || return 1
+	elif [ ! -d "$spool" ]; then
+		logger -t "$NAME" -p daemon.err "spool directory $spool does not exist (USB key not mounted?); not started"
+		return 1
+	fi
+
+	# PAPPL keeps its self-signed TLS certificate (IPPS, HTTPS) where CUPS
+	# would, in /etc/cups/ssl; without it every encrypted connection fails
+	# with "Unable to create server credentials".
+	mkdir -p /etc/cups "$STATE_DIR"
+	[ -d /etc/cups/ssl ] || mkdir -m 700 /etc/cups/ssl
+
+	procd_open_instance
+	procd_set_param command "$PROG" server \
+		-o server-port="$port" \
+		-o spool-directory="$spool" \
+		-o state-file="$STATE_DIR/$NAME.state" \
+		-o log-file=- \
+		-o log-level="$log_level"
+	for var in $SETTINGS; do
+		config_get value mqtt "$(echo "$var" | tr 'A-Z' 'a-z')"
+		[ -z "$value" ] || procd_append_param env "$var=$value"
+	done
+	# Same as the Debian service's Restart=on-failure and RestartSec=5: start
+	# again after 5 s, give up after 5 failures within an hour.
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	local spool
+
+	procd_add_reload_trigger "$NAME"
+	config_load "$NAME"
+	config_get spool main spool_directory "$DEFAULT_SPOOL"
+	procd_add_restart_mount_trigger "$spool"
+}
