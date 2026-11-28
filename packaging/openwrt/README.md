@@ -5,7 +5,8 @@ package. Debian and the LXC container do not use anything here.
 
 **Status: not built yet.** These Makefiles have been written and read, not
 run through an OpenWrt SDK. Nothing has been tried on a device. The first
-target is x86_64 on OpenWrt 25.12.
+target is x86_64 on OpenWrt 25.12. The workflow that builds and tests them
+(see "Continuous integration") has not run yet.
 
 | Package | Source | What it is |
 |---|---|---|
@@ -179,6 +180,29 @@ together; the other dependencies come from the official feeds:
 `apk add --allow-untrusted ./libcups24-*.apk ./libpappl-*.apk ./sp211-printer-app-*.apk`
 (25.12) or `opkg install ./libcups24_*.ipk ./libpappl_*.ipk ./sp211-printer-app_*.ipk`
 (24.10).
+
+## Continuous integration
+
+The "OpenWrt" workflow (`.github/workflows/openwrt.yml`) runs on a push to
+`dev` or `main`, and by hand (workflow_dispatch). It does not run the Debian
+packaging, and it attaches nothing to a release. Its jobs:
+
+- **build**: the three packages with `gh-action-sdk`, for OpenWrt 24.10.8
+  and 25.12.6 on x86_64, aarch64_cortex-a53, aarch64_generic,
+  aarch64_cortex-a72, mipsel_24kc and mips_24kc. One failing target does not
+  stop the others. The packages of each target are an artifact of the run,
+  `openwrt-<release>-<arch>`; the build logs are kept as well when a build
+  fails. The action keeps the SDK's `dl/` directory inside its container, so
+  the downloads are not cached between runs.
+- **test**: the programs of `make test` that need neither PAPPL nor libusb
+  (`test_status`, `test_encoder` and `lilo2check`), built statically with the
+  musl compiler of the 25.12.6 SDK for mips_24kc (big-endian), mipsel_24kc
+  and aarch64_cortex-a53, and run under qemu-user. The encoder's streams must
+  match `tests/data/lilo2.sha256`, as on Debian.
+- **settings**: `check-settings.sh`.
+
+The tests run the programs in an emulator, not on a device, and no job sends
+anything to a printer.
 
 ## Sources
 
