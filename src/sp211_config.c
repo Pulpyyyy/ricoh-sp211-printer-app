@@ -3,6 +3,7 @@
 #include "sp211_config.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -37,6 +38,19 @@ int sp211_parse_bool(const char *s, int dflt) {
   if (!strcasecmp(v, "no") || !strcasecmp(v, "false") || !strcasecmp(v, "off") || !strcmp(v, "0"))
     return 0;
   return -1;
+}
+
+void sp211_mqtt_settings_path(const char *state_file, const char *spool_dir, char *out,
+                              size_t size) {
+  static const char name[] = "sp211-mqtt.conf";
+  if (state_file && state_file[0]) {
+    const char *slash = strrchr(state_file, '/');
+    /* the directory with its slash; nothing for a bare file name */
+    int dir_len = slash ? (int)(slash - state_file + 1) : 0;
+    snprintf(out, size, "%.*s%s", dir_len, state_file, name);
+  } else {
+    snprintf(out, size, "%s/%s", spool_dir ? spool_dir : "/var/lib", name);
+  }
 }
 
 int sp211_parse_broker(const char *host_env, const char *port_env, const char *tls_env,

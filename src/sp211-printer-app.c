@@ -37,6 +37,7 @@
 
 #include "lilo2.h"
 #include "sp211_app.h"
+#include "sp211_config.h"
 #include "sp211_mqtt.h"
 #include "sp211_status.h"
 #include "sp211_usb.h"
@@ -261,17 +262,26 @@ static bool sp211_rendjob(pappl_job_t *job, pappl_pr_options_t *options,
   return ok;
 }
 
-/* A document already in the printer's own format is sent unchanged. */
+#define COPY_BUFFER 65536
+
+/* A document already in the printer's own format is sent unchanged. The buffer
+ * is on the heap: this runs in a job thread, and musl gives a thread 128 KB of
+ * stack by default. */
 static bool sp211_printfile(pappl_job_t *job, pappl_pr_options_t *options,
                             pappl_device_t *device) {
   (void)options;
   FILE *f = fopen(papplJobGetFilename(job), "rb");
   if (!f) return false;
-  unsigned char buf[65536];
+  unsigned char *buf = malloc(COPY_BUFFER);
+  if (!buf) {
+    fclose(f);
+    return false;
+  }
   size_t n;
   bool ok = true;
-  while (ok && (n = fread(buf, 1, sizeof buf, f)) > 0)
+  while (ok && (n = fread(buf, 1, COPY_BUFFER, f)) > 0)
     ok = papplDeviceWrite(device, buf, n) == (ssize_t)n;
+  free(buf);
   fclose(f);
   return ok;
 }
@@ -609,8 +619,8 @@ static pappl_system_t *system_cb(int num_options, cups_option_t *options, void *
 
   /* MQTT for Home Assistant, if MQTT_HOST is set (see src/sp211_mqtt.h) */
   static char mqtt_settings[1024];
-  if (spooldir) snprintf(mqtt_settings, sizeof mqtt_settings, "%s/sp211-mqtt.conf", spooldir);
-  else papplCopyString(mqtt_settings, "/var/lib/sp211-mqtt.conf", sizeof mqtt_settings);
+  sp211_mqtt_settings_path(cupsGetOption("state-file", num_options, options), spooldir,
+                           mqtt_settings, sizeof mqtt_settings);
   sp211_mqtt_start(system, mqtt_settings);
   return system;
 }

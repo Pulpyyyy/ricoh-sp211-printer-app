@@ -550,6 +550,32 @@ static void test_default_file(void) {
   CHECK(sp211_parse_bool(value[9], -1) == 1);
 }
 
+static int settings_path_is(const char *state_file, const char *spool_dir, const char *want) {
+  char path[1024];
+  sp211_mqtt_settings_path(state_file, spool_dir, path, sizeof path);
+  return !strcmp(path, want);
+}
+
+static void test_mqtt_settings_path(void) {
+  /* the Debian service: a spool directory and no state-file option */
+  CHECK(settings_path_is(NULL, "/var/lib/sp211-printer-app",
+                         "/var/lib/sp211-printer-app/sp211-mqtt.conf"));
+  CHECK(settings_path_is(NULL, NULL, "/var/lib/sp211-mqtt.conf"));
+
+  /* state-file given: next to it, whatever the spool directory */
+  CHECK(settings_path_is("/etc/sp211/sp211-printer-app.state", "/var/spool/sp211",
+                         "/etc/sp211/sp211-mqtt.conf"));
+  CHECK(settings_path_is("/etc/sp211/state", NULL, "/etc/sp211/sp211-mqtt.conf"));
+  CHECK(settings_path_is("/srv/data.d/state", "/tmp/spool", "/srv/data.d/sp211-mqtt.conf"));
+  CHECK(settings_path_is("/state", "/tmp/spool", "/sp211-mqtt.conf"));
+  /* relative to the same working directory as the state file */
+  CHECK(settings_path_is("data/state", "/tmp/spool", "data/sp211-mqtt.conf"));
+  CHECK(settings_path_is("state", "/tmp/spool", "sp211-mqtt.conf"));
+
+  /* an empty state-file option counts as not given */
+  CHECK(settings_path_is("", "/tmp/spool", "/tmp/spool/sp211-mqtt.conf"));
+}
+
 int main(void) {
   from_hex(IDLE_HEX, IDLE, 64);
   from_hex(PAPER_OUT_HEX, PAPER_OUT, 64);
@@ -566,6 +592,7 @@ int main(void) {
   test_broker();
   test_config_values();
   test_default_file();
+  test_mqtt_settings_path();
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

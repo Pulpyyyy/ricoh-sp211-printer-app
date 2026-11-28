@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * sp211_config - reading the settings of /etc/default/sp211-printer-app.
+ * sp211_config - reading the settings of /etc/default/sp211-printer-app, and
+ * where the settings changed at run time are kept.
  * No dependency; tested in tests/test_status.c.
  */
 #ifndef SP211_CONFIG_H
@@ -33,5 +34,14 @@ int sp211_parse_broker(const char *host_env, const char *port_env, const char *t
 /* yes/true/on/1 -> 1, no/false/off/0 -> 0, empty or NULL -> dflt,
  * anything else -> -1. Case does not matter. */
 int sp211_parse_bool(const char *s, int dflt);
+
+/* The file that keeps the power settings changed over MQTT (auto on, auto off,
+ * delay): sp211-mqtt.conf in the directory of the state file when the
+ * "state-file" option is given, so that it lasts as long as that file does
+ * (the spool directory may be in RAM); else in the spool directory; else in
+ * /var/lib. state_file and spool_dir are the options, NULL when not given; an
+ * empty state_file counts as not given. */
+void sp211_mqtt_settings_path(const char *state_file, const char *spool_dir, char *out,
+                              size_t size);
 
 #endif
