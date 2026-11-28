@@ -91,6 +91,100 @@ device files also need permissions that the container's root can use. This
 LXC setup has **not been tested yet** (the tests ran in an existing container
 that already had the printer).
 
+### On OpenWrt
+
+**Not tested yet.** The packages have not been built or tried on a router: all
+that follows comes from reading the package recipes and the service script.
+OpenWrt comes in addition to Debian and the LXC container, which do not
+change.
+
+The targets are OpenWrt 25.12 (`.apk` packages) first, then 24.10 (`.ipk`),
+on these architectures; the name must be exactly the device's:
+
+- `x86_64`;
+- `aarch64_cortex-a53` (MediaTek Filogic and many recent routers),
+  `aarch64_cortex-a72` (Raspberry Pi 4) and `aarch64_generic`;
+- `mipsel_24kc` (MT7621).
+
+The big-endian `mips_24kc` (ath79) is not advised: most of those devices have
+too little flash and RAM.
+
+The router needs at least (estimates, not measured):
+
+- a USB host port, with the driver of its USB controller;
+- 128 MB of RAM, 256 MB advised: print files are kept in RAM, and PAPPL
+  decodes a whole JPEG or PNG image in memory;
+- 4 to 6 MB free in flash, which in practice means a flash of 32 MB or more,
+  or an extroot.
+
+For a router too small for this, usbip, which shares its USB printer with a
+Debian machine running this application, is a possible alternative (not
+tested, so no instructions are given here).
+
+The packages are not attached to the releases and are not in a signed feed:
+[packaging/openwrt/README.md](packaging/openwrt/README.md) says how to build
+them. There are three: `libcups24`, `libpappl` and `sp211-printer-app`. Copy
+them to the router and install them together, with the one command that
+matches its version; the other dependencies come from the official feeds
+(run `apk update` or `opkg update` first):
+
+```
+# OpenWrt 25.12
+apk add --allow-untrusted ./libcups24-*.apk ./libpappl-*.apk ./sp211-printer-app-*.apk
+
+# OpenWrt 24.10
+opkg install ./libcups24_*.ipk ./libpappl_*.ipk ./sp211-printer-app_*.ipk
+```
+
+The service is enabled and started at installation. With the printer on USB,
+add it:
+
+```
+sp211-printer-app add -d SP211 -m ricoh_sp211 \
+     -v "$(sp211-printer-app devices | grep -m1 -o 'usb://RICOH[^ ]*')"
+```
+
+The log is in the system log: `logread -e sp211-printer-app`.
+
+**Settings.** They are in UCI, in `/etc/config/sp211-printer-app`, instead of
+`/etc/default/sp211-printer-app`. Section `main` holds `server_port` (631 by
+default), `log_level` (`info`) and `spool_directory`. Section `mqtt` holds
+the MQTT settings, with the same names in lower case (`mqtt_host` for
+`MQTT_HOST`; see [docs/MQTT.md](docs/MQTT.md#on-openwrt)):
+
+```
+uci set sp211-printer-app.mqtt.mqtt_host='192.168.1.52'
+uci set sp211-printer-app.mqtt.mqtt_username='sp211'
+uci set sp211-printer-app.mqtt.mqtt_password='secret'
+uci commit sp211-printer-app
+reload_config
+```
+
+**Flash and RAM.** The state is kept in flash, in `/etc/sp211-printer-app`:
+the printer added and the MQTT power settings survive a reboot. The spool,
+`/var/lib/sp211-printer-app`, is in RAM. `spool_directory` can move it to a
+USB key: give a directory that you created on the key, not the key's mount
+point, which also exists in flash while the key is not mounted. The service
+does not start while that directory is missing. `sysupgrade` is told to keep
+`/etc/sp211-printer-app/` and the TLS certificate in `/etc/cups/ssl/`.
+
+**Network.** The application listens on every address of the router, and the
+package adds no firewall rule. Clients need 631/tcp (IPP, IPPS and the web
+interface) and 5353/udp (mDNS): open them **on the LAN only, never on the
+WAN**. OpenWrt's default firewall configuration already accepts input from
+the `lan` zone, so it needs no new rule; check that yours does not accept
+these ports from the WAN.
+[packaging/openwrt/README.md](packaging/openwrt/README.md#firewall) has the
+rules for a LAN zone that rejects input. Keep Avahi on the LAN with this line
+in the `[server]` section of `/etc/avahi/avahi-daemon.conf`, then restart
+Avahi (`br-lan` is the usual name of the LAN bridge):
+
+```
+allow-interfaces=br-lan
+```
+
+Run a single mDNS responder: do not run umdns next to Avahi.
+
 ### MQTT
 
 Set the broker in `/etc/default/sp211-printer-app` (`MQTT_HOST`, and
@@ -152,6 +246,7 @@ Tested on one printer: Ricoh SP 211, firmware V1.06, Debian 13, PAPPL 1.3.1.
 | Out of paper | not yet: the printer only reports it during a job |
 | 1200×600 dpi, manual duplex | not supported yet |
 | Cover open, jams in progress | not available: the printer does not transmit them |
+| OpenWrt 25.12 and 24.10 packages | not tested yet: neither built nor tried on a router |
 
 ### Known limits
 
@@ -168,9 +263,9 @@ Data is written to the printer in pieces of 2 KB, and the USB access never
 sends a zero-length transfer. PAPPL's papplDeviceWrite() asks for one when
 given more than its 8 KB buffer while the buffer is empty; the SP 211 then
 keeps the job without printing it and refuses all further data until it is
-switched off and on. PAPPL fixed this after 1.4.12
-([issue #434](https://github.com/michaelrsweet/pappl/issues/434)); no
-release contains the fix yet, and Debian 13 ships 1.3.1.
+switched off and on. PAPPL 1.4.13 fixes this
+([issue #434](https://github.com/michaelrsweet/pappl/issues/434)); Debian 13
+still ships 1.3.1, so the application keeps this workaround.
 
 `printer-impressions-completed` follows the printer's own counter upwards
 only: PAPPL counts the pages of a job that failed, and its API cannot lower
@@ -197,6 +292,8 @@ including in its own messages; printing is not affected.
   including the zero-length transfer above.
 - [docs/MQTT.md](docs/MQTT.md): MQTT settings, topics, state fields and
   commands, the plug, and Home Assistant (discovery, entities, blueprint).
+- [packaging/openwrt/README.md](packaging/openwrt/README.md): the OpenWrt
+  packages, how to build them, their service and settings.
 
 ## License
 
