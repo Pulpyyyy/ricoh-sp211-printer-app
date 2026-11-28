@@ -37,6 +37,7 @@
 
 #include "lilo2.h"
 #include "sp211_app.h"
+#include "sp211_config.h"
 #include "sp211_mqtt.h"
 #include "sp211_status.h"
 #include "sp211_usb.h"
@@ -618,8 +619,8 @@ static pappl_system_t *system_cb(int num_options, cups_option_t *options, void *
 
   /* MQTT for Home Assistant, if MQTT_HOST is set (see src/sp211_mqtt.h) */
   static char mqtt_settings[1024];
-  if (spooldir) snprintf(mqtt_settings, sizeof mqtt_settings, "%s/sp211-mqtt.conf", spooldir);
-  else papplCopyString(mqtt_settings, "/var/lib/sp211-mqtt.conf", sizeof mqtt_settings);
+  sp211_mqtt_settings_path(cupsGetOption("state-file", num_options, options), spooldir,
+                           mqtt_settings, sizeof mqtt_settings);
   sp211_mqtt_start(system, mqtt_settings);
   return system;
 }

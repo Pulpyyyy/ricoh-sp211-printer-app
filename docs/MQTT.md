@@ -126,7 +126,10 @@ MQTT_DISCOVERY=no
 ```
 
 The power settings changed over MQTT (auto on, auto off, delay) are not in
-this file: they are kept in `/var/lib/sp211-printer-app/sp211-mqtt.conf`.
+this file: they are kept in `/var/lib/sp211-printer-app/sp211-mqtt.conf`,
+in the spool directory. When the server is started with `-o state-file=PATH`,
+`sp211-mqtt.conf` is kept in the directory of that file instead, for a system
+whose spool directory is in RAM.
 
 ### Log messages
 
