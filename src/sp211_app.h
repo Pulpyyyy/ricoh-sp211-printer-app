@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * sp211_app - what src/sp211-printer-app.c shares with src/sp211_mqtt.c: the
- * last status read from the printer over USB. One printer per application.
+ * last status read from the printer over USB, and the printer's toner save
+ * setting. One printer per application. No PAPPL header here: the unit tests
+ * include this file.
  */
 #ifndef SP211_APP_H
 #define SP211_APP_H
@@ -31,6 +33,16 @@ typedef struct {
 
 /* Copies the last status. Thread-safe. */
 void sp211_app_get_status(sp211_app_status *st);
+
+/* The printer's toner save setting ("toner-save-default"), off unless it was
+ * turned on. PAPPL keeps it in its state file. printer is a pappl_printer_t.
+ * Not to be called while holding a lock on the printer. */
+struct _pappl_printer_s;
+bool sp211_app_get_toner_save(struct _pappl_printer_s *printer);
+
+/* Changes that setting, as the web interface does. Returns false when PAPPL
+ * refuses the change. */
+bool sp211_app_set_toner_save(struct _pappl_printer_s *printer, bool on);
 
 /* Reads the printer every few seconds for the next three minutes, instead of
  * every minute: used while waiting for a printer that is being switched on. */

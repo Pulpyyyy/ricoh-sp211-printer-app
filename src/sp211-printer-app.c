@@ -15,6 +15,13 @@
  * in printer-firmware-string-version. Out-of-paper is only sent by the
  * printer during a job and is not read yet.
  *
+ * Toner save (the encoder halves the ink values) is a setting of the printer,
+ * the vendor option "toner-save", off by default: a checkbox in the web
+ * interface, "toner-save-default" over IPP. A job asks for it with
+ * print-quality=draft; print-quality=high prints without it; with
+ * print-quality=normal the job follows the setting (sp211_toner_save()).
+ * Not tried on paper yet.
+ *
  * With MQTT_HOST set, the printer is also published to Home Assistant over
  * MQTT, with a power switch that a plug can follow (src/sp211_mqtt.c).
  *
@@ -47,6 +54,7 @@
 #define DRIVER_NAME "ricoh_sp211"
 #define DRIVER_DESC "Ricoh SP 211"
 #define DEVICE_ID "MFG:RICOH;MDL:SP 211;"
+#define TONER_SAVE "toner-save" /* the vendor option; PAPPL adds "-default" */
 
 /* 12 pt margins on every side, as in the original CUPS driver: hundredths of mm and 600 dpi pixels */
 #define MARGIN_HMM 423
@@ -84,6 +92,28 @@ static const char *map_lookup(const map_t *m, size_t n, const char *ipp) {
 
 static pappl_pr_driver_t drivers[] = {{DRIVER_NAME, DRIVER_DESC, DEVICE_ID, NULL}};
 
+/* ---- toner save ---------------------------------------------------------- */
+
+bool sp211_app_get_toner_save(pappl_printer_t *printer) {
+  /* a copy of the driver's attributes, where PAPPL keeps vendor defaults */
+  ipp_t *attrs = papplPrinterGetDriverAttributes(printer);
+  ipp_attribute_t *attr = ippFindAttribute(attrs, TONER_SAVE "-default", IPP_TAG_BOOLEAN);
+  bool on = attr && ippGetBoolean(attr, 0);
+  ippDelete(attrs);
+  return on;
+}
+
+bool sp211_app_set_toner_save(pappl_printer_t *printer, bool on) {
+  pappl_pr_driver_data_t data;
+  if (!papplPrinterGetDriverData(printer, &data)) return false;
+  cups_option_t *vendor = NULL;
+  int num = (int)cupsAddOption(TONER_SAVE, on ? "true" : "false", 0, &vendor);
+  /* the other defaults are written back unchanged; PAPPL saves its state */
+  bool ok = papplPrinterSetDriverDefaults(printer, &data, num, vendor);
+  cupsFreeOptions(num, vendor);
+  return ok;
+}
+
 /* ---- one job ------------------------------------------------------------ */
 
 typedef struct {
@@ -93,6 +123,7 @@ typedef struct {
   unsigned w, h;       /* imageable area, in pixels at 600 dpi */
   unsigned lines;      /* lines given to the encoder for this page */
   unsigned char *ink;  /* one line of 8-bit ink values (255 = black) */
+  int toner_save;      /* chosen when the job starts, the same for all its pages */
 } job_data_t;
 
 /* Data goes to the printer in pieces smaller than PAPPL's device write buffer
@@ -132,6 +163,15 @@ static bool sp211_rstartjob(pappl_job_t *job, pappl_pr_options_t *options,
   lilo2_job hdr = {0};
   /* PAPPL sends each page once; the printer makes the copies itself. */
   hdr.copies = options->copies > 0 ? options->copies : 1;
+  /* options->vendor only holds the attributes the job carries, not the
+   * printer's defaults */
+  jd->toner_save = sp211_toner_save((int)options->print_quality,
+                                    cupsGetOption(TONER_SAVE, options->num_vendor, options->vendor),
+                                    sp211_app_get_toner_save(papplJobGetPrinter(job)));
+  hdr.toner_save = jd->toner_save;
+  papplLogJob(job, PAPPL_LOGLEVEL_INFO, "toner save %s (print-quality %s)",
+              jd->toner_save ? "on" : "off",
+              ippEnumString("print-quality", (int)options->print_quality));
   hdr.title = papplJobGetName(job);
   hdr.user = papplJobGetUsername(job);
   time_t t = papplJobGetTimeCreated(job);
@@ -184,6 +224,7 @@ static bool sp211_rstartpage(pappl_job_t *job, pappl_pr_options_t *options,
   jd->pg.media = lilo2_media_code(type);
   jd->pg.flags = LILO2_PAGE_NORMAL;
   jd->pg.pageno = (int)page; /* PAPPL counts pages from 1 */
+  jd->pg.toner_save = jd->toner_save;
 
   papplLogJob(job, PAPPL_LOGLEVEL_INFO,
               "page %d: raster %dx%d at %dx%d dpi, %d bits, color space %d, size %s (%s), "
@@ -264,9 +305,10 @@ static bool sp211_rendjob(pappl_job_t *job, pappl_pr_options_t *options,
 
 #define COPY_BUFFER 65536
 
-/* A document already in the printer's own format is sent unchanged. The buffer
- * is on the heap: this runs in a job thread, and musl gives a thread 128 KB of
- * stack by default. */
+/* A document already in the printer's own format is sent unchanged, so neither
+ * print-quality nor the toner save setting applies to it. The buffer is on the
+ * heap: this runs in a job thread, and musl gives a thread 128 KB of stack by
+ * default. */
 static bool sp211_printfile(pappl_job_t *job, pappl_pr_options_t *options,
                             pappl_device_t *device) {
   (void)options;
@@ -493,9 +535,17 @@ static bool driver_cb(pappl_system_t *system, const char *driver_name, const cha
   (void)system;
   (void)device_uri;
   (void)device_id;
-  (void)attrs;
   (void)cbdata;
   if (strcmp(driver_name, DRIVER_NAME)) return false;
+
+  /* Toner save, a boolean vendor option, off by default. The value saved in
+   * the state file replaces this default when it is loaded. PAPPL itself
+   * announces print-quality-supported: draft, normal and high. */
+  if (!*attrs) *attrs = ippNew();
+  ippAddBoolean(*attrs, IPP_TAG_PRINTER, TONER_SAVE "-supported", 1);
+  ippAddBoolean(*attrs, IPP_TAG_PRINTER, TONER_SAVE "-default", 0);
+  data->num_vendor = 1;
+  data->vendor[0] = TONER_SAVE;
 
   data->printfile_cb = sp211_printfile;
   data->rstartjob_cb = sp211_rstartjob;

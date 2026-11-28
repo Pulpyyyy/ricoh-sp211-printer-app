@@ -96,7 +96,8 @@ typedef struct {
   bool ready;             /* printer fields set: the MQTT thread may connect */
   char *state_json;       /* latest state message, from mqtt_timer() */
   char *discovery_json;   /* latest discovery message, from mqtt_timer() */
-  int cmd_power, cmd_auto_on, cmd_auto_off; /* commands: -1 none, else 0 or 1 */
+  /* commands: -1 none, else 0 or 1 */
+  int cmd_power, cmd_auto_on, cmd_auto_off, cmd_toner_save;
   int cmd_delay;          /* 0: none */
   char cmd_page[24];
   struct {
@@ -291,6 +292,7 @@ static void build_state(mqtt_t *m, pappl_printer_t *printer, sp211_buf *b) {
   sp211_buf_printf(b, ",\"accepting\":%s,\"active\":%d,\"online\":%s", accepting ? "true" : "false",
                    active, online ? "true" : "false");
   sp211_state_supplies(b, &st);
+  sp211_state_toner_save(b, sp211_app_get_toner_save(printer));
 
   sp211_buf_cat(b, ",\"job\":");
   if (job.id) {
@@ -469,6 +471,13 @@ static void build_discovery(mqtt_t *m, const char *firmware, sp211_buf *b) {
             "\"icon\":\"mdi:paper-roll-outline\"");
 
   sp211_buf extra = {0};
+  sp211_buf_cat(&extra, ",\"payload_on\":\"ON\",\"payload_off\":\"OFF\",\"entity_category\":\"config\","
+                        "\"icon\":\"mdi:leaf\"");
+  command(m, &extra, "toner_save");
+  component(m, b, &first, "toner_save", "switch", "Toner save", "toner_save",
+            "{{ value_json.toner_save }}", sp211_buf_text(&extra));
+  sp211_buf_free(&extra);
+
   sp211_buf_cat(&extra, ",\"payload_on\":\"ON\",\"payload_off\":\"OFF\",\"icon\":\"mdi:power-plug\"");
   command(m, &extra, "power");
   component(m, b, &first, "power", "switch", "Power", "power_control", "{{ value_json.power }}",
@@ -612,6 +621,8 @@ static void on_message(struct mosquitto *mosq, void *data, const struct mosquitt
     m->cmd_auto_on = on;
   } else if (!strcmp(what, "auto_off") && on >= 0) {
     m->cmd_auto_off = on;
+  } else if (!strcmp(what, "toner_save") && on >= 0) {
+    m->cmd_toner_save = on;
   } else if (!strcmp(what, "delay")) {
     char *end;
     double v = strtod(payload, &end);
@@ -855,15 +866,16 @@ static bool mqtt_timer(pappl_system_t *system, void *data) {
   }
 
   /* commands received by the MQTT thread */
-  int power, auto_on, auto_off, delay;
+  int power, auto_on, auto_off, toner_save, delay;
   char page[sizeof m->cmd_page];
   pthread_mutex_lock(&m->lock);
   power = m->cmd_power;
   auto_on = m->cmd_auto_on;
   auto_off = m->cmd_auto_off;
+  toner_save = m->cmd_toner_save;
   delay = m->cmd_delay;
   papplCopyString(page, m->cmd_page, sizeof page);
-  m->cmd_power = m->cmd_auto_on = m->cmd_auto_off = -1;
+  m->cmd_power = m->cmd_auto_on = m->cmd_auto_off = m->cmd_toner_save = -1;
   m->cmd_delay = 0;
   m->cmd_page[0] = '\0';
   pthread_mutex_unlock(&m->lock);
@@ -872,6 +884,9 @@ static bool mqtt_timer(pappl_system_t *system, void *data) {
   if (auto_off >= 0) m->power.auto_off = auto_off;
   if (delay > 0) m->power.delay_min = delay;
   if (auto_on >= 0 || auto_off >= 0 || delay > 0) save_settings(m);
+  /* a setting of the printer, which PAPPL keeps: not in sp211-mqtt.conf */
+  if (toner_save >= 0 && !sp211_app_set_toner_save(printer, toner_save))
+    papplLogPrinter(printer, PAPPL_LOGLEVEL_ERROR, "MQTT: cannot change the toner save setting.");
   if (page[0]) {
     papplCopyString(m->page_request, page, sizeof m->page_request);
     m->page_since = time(NULL);
@@ -910,7 +925,7 @@ void sp211_mqtt_start(pappl_system_t *system, const char *settings_file) {
   m->system = system;
   pthread_mutex_init(&m->lock, NULL);
   pthread_cond_init(&m->stop_cond, NULL);
-  m->cmd_power = m->cmd_auto_on = m->cmd_auto_off = -1;
+  m->cmd_power = m->cmd_auto_on = m->cmd_auto_off = m->cmd_toner_save = -1;
   const char *v, *bad;
   sp211_broker br;
   if (sp211_parse_broker(host, getenv("MQTT_PORT"), getenv("MQTT_TLS"), &br, &bad) <= 0) {

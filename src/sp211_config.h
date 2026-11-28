@@ -35,6 +35,22 @@ int sp211_parse_broker(const char *host_env, const char *port_env, const char *t
  * anything else -> -1. Case does not matter. */
 int sp211_parse_bool(const char *s, int dflt);
 
+/* The print-quality values of IPP (RFC 8011), the same as PAPPL's and
+ * libcups' ipp_quality_t. */
+#define SP211_QUALITY_DRAFT 3
+#define SP211_QUALITY_NORMAL 4
+#define SP211_QUALITY_HIGH 5
+
+/* Whether a job saves toner (1) or not (0):
+ *   - print_quality draft: it does;
+ *   - print_quality high: it does not;
+ *   - otherwise (normal): job_value, the job's own "toner-save" attribute
+ *     (a boolean as sp211_parse_bool() reads it), if the job has a valid one,
+ *     else printer_default, the printer's setting.
+ * print_quality is the job's, or the printer's print-quality-default for a
+ * job that names none. job_value may be NULL. */
+int sp211_toner_save(int print_quality, const char *job_value, int printer_default);
+
 /* The file that keeps the power settings changed over MQTT (auto on, auto off,
  * delay): sp211-mqtt.conf in the directory of the state file when the
  * "state-file" option is given, so that it lasts as long as that file does

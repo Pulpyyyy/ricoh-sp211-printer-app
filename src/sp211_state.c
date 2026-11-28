@@ -27,6 +27,10 @@ void sp211_state_supplies(sp211_buf *b, const sp211_app_status *st) {
   else sp211_buf_cat(b, ",\"misfeeds\":null");
 }
 
+void sp211_state_toner_save(sp211_buf *b, bool on) {
+  sp211_buf_printf(b, ",\"toner_save\":\"%s\"", on ? "ON" : "OFF");
+}
+
 void sp211_state_power(sp211_buf *b, const sp211_power *p, bool busy) {
   time_t off_at = sp211_power_off_at(p, busy);
   sp211_buf_printf(b, ",\"power\":\"%s\",\"linked\":%s,\"auto_on\":\"%s\",\"auto_off\":\"%s\",\"delay\":%d,\"off_at\":",
