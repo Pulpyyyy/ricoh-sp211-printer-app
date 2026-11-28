@@ -1,0 +1,166 @@
+# Builds the OpenWrt packages of packaging/openwrt (libcups24, libpappl,
+# sp211-printer-app) with the OpenWrt SDK, runs the unit tests built with the
+# SDK's compilers under qemu-user, and checks the names of the OpenWrt
+# settings. Runs on a push to dev (changes not tested yet) and to main.
+# Nothing is attached to a release.
+name: OpenWrt
+
+on:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  settings:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the names of the settings
+        run: sh packaging/openwrt/check-settings.sh
+
+  build:
+    name: build ${{ matrix.arch }}-${{ matrix.release }}
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ['24.10.8', '25.12.6']
+        arch:
+          - x86_64
+          - aarch64_cortex-a53
+          - aarch64_generic
+          - aarch64_cortex-a72
+          - mipsel_24kc
+          - mips_24kc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      # FEED_DIR is left unset: the feed is then the whole repository, mounted
+      # at /feed. sp211-printer-app takes its sources three directories above
+      # its Makefile, which must be in the mount (packaging/openwrt/README.md).
+      # The action keeps the SDK's dl/ inside its container and has no setting
+      # for it, so the downloads cannot be cached here.
+      - uses: openwrt/gh-action-sdk@v11
+        env:
+          ARCH: ${{ matrix.arch }}-${{ matrix.release }}
+          FEEDNAME: sp211
+          PACKAGES: libcups24 pappl sp211-printer-app
+          V: s
+
+      # The action skips, with a warning only, a package that the SDK's
+      # configuration leaves out: check that the three are there.
+      - name: Check the packages
+        id: packages
+        run: |
+          case "${{ matrix.release }}" in
+            24.*) ext=ipk ;;
+            *) ext=apk ;;
+          esac
+          dir="bin/packages/${{ matrix.arch }}/sp211"
+          ls -l "$dir"
+          status=0
+          for name in libcups24 libpappl sp211-printer-app; do
+            if ! ls "$dir"/"$name"[-_][0-9]*."$ext" >/dev/null 2>&1; then
+              echo "::error::no $name .$ext package in $dir"
+              status=1
+            fi
+          done
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "ext=$ext" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-${{ matrix.release }}-${{ matrix.arch }}
+          path: ${{ steps.packages.outputs.dir }}/*.${{ steps.packages.outputs.ext }}
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: openwrt-${{ matrix.release }}-${{ matrix.arch }}-logs
+          path: logs/
+          if-no-files-found: ignore
+
+  # The unit tests of "make test" (no PAPPL, no libusb), compiled with the
+  # SDK's musl compiler and run under qemu-user: one big-endian target and two
+  # little-endian ones. The encoder's streams must match tests/data/lilo2.sha256
+  # byte for byte, as on Debian.
+  test:
+    name: test ${{ matrix.arch }}-${{ matrix.release }}
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ['25.12.6']
+        arch: [mips_24kc, mipsel_24kc, aarch64_cortex-a53]
+        include:
+          - arch: mips_24kc
+            elf: 'ELF 32-bit MSB executable, MIPS'
+          - arch: mipsel_24kc
+            elf: 'ELF 32-bit LSB executable, MIPS'
+          - arch: aarch64_cortex-a53
+            elf: 'ELF 64-bit LSB executable, ARM aarch64'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install qemu-user
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          case "${{ matrix.arch }}" in
+            mips_*) emulator=qemu-mips ;;
+            mipsel_*) emulator=qemu-mipsel ;;
+            aarch64_*) emulator=qemu-aarch64 ;;
+          esac
+          [ -e "/proc/sys/fs/binfmt_misc/$emulator" ] ||
+            sudo /usr/lib/systemd/systemd-binfmt "/usr/lib/binfmt.d/$emulator.conf"
+          cat "/proc/sys/fs/binfmt_misc/$emulator"
+
+      # Static binaries: qemu-user then needs no musl root file system. The
+      # container runs as root, so that it can read the SDK and write build/;
+      # build/ is given back to the runner's user for the tests, which write
+      # in it.
+      - name: Build the tests with the SDK
+        run: |
+          docker run --rm --user root --entrypoint sh -v "$PWD":/src \
+            "ghcr.io/openwrt/sdk:${{ matrix.arch }}-${{ matrix.release }}" -ec '
+              sdk=$(pwd)
+              [ -d scripts ] || [ ! -f setup.sh ] || bash setup.sh
+              cc=$(ls "$sdk"/staging_dir/toolchain-*/bin/*-openwrt-linux-musl*-gcc 2>/dev/null | head -n 1)
+              [ -n "$cc" ] || { echo "no musl gcc in $sdk/staging_dir" >&2; exit 1; }
+              opt=-Os
+              if [ -f "$sdk/.config" ]; then
+                opt=$(sed -n "s/^CONFIG_TARGET_OPTIMIZATION=\"\(.*\)\"$/\1/p" "$sdk/.config")
+              fi
+              export STAGING_DIR="$sdk/staging_dir"
+              echo "CC=$cc"
+              echo "CFLAGS=${opt:--Os} -Wall -Wextra"
+              "$cc" --version | head -n 1
+              cd /src
+              make build/test_status build/test_encoder build/lilo2check \
+                CC="$cc" CFLAGS="${opt:--Os} -Wall -Wextra" LDFLAGS=-static'
+          sudo chown -R "$(id -u):$(id -g)" build
+
+      - name: Check the binaries are for the target
+        run: |
+          for bin in build/test_status build/test_encoder build/lilo2check; do
+            file "$bin"
+            file "$bin" | grep -q "${{ matrix.elf }}" ||
+              { echo "::error::$bin is not a ${{ matrix.arch }} binary"; exit 1; }
+          done
+
+      # The commands of "make test". Called directly: make could rebuild the
+      # binaries for the runner. The Python scripts run on the runner and
+      # start the target's binaries, which binfmt_misc hands to qemu.
+      - name: Run the tests under qemu
+        run: |
+          test -s tests/data/lilo2.sha256
+          ./build/test_status
+          python3 tests/test_gdi_status.py
+          python3 tests/test_encoder.py
