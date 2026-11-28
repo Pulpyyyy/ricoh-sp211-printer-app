@@ -47,7 +47,8 @@ define Package/sp211-printer-app/description
  Home Assistant print to a Ricoh SP 211 on USB without any driver, and read
  its toner level and page counter over IPP. Optionally it publishes the
  printer to Home Assistant over MQTT. It listens on the IPP port, 631.
- This package holds the program only: no service is started yet.
+ The service starts at installation; its settings are in
+ /etc/config/sp211-printer-app.
 endef
 
 # musl gives a thread 128 KiB of stack by default, too little for PAPPL's
@@ -74,9 +75,21 @@ define Build/Compile
 	$(call Build/Compile/Default,build/sp211-printer-app MQTT=yes VERSION="$(PKG_VERSION)")
 endef
 
+define Package/sp211-printer-app/conffiles
+/etc/config/sp211-printer-app
+endef
+
+# The procd service (files/sp211-printer-app.init) takes its settings from
+# the UCI file and keeps the state in /etc/sp211-printer-app, in flash; the
+# service creates that directory and /etc/cups/ssl at each start. The UCI
+# file is installed 0600: it may hold the broker's password.
 define Package/sp211-printer-app/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/build/sp211-printer-app $(1)/usr/bin/
+	$(INSTALL_DIR) $(1)/etc/init.d $(1)/etc/config $(1)/lib/upgrade/keep.d
+	$(INSTALL_BIN) ./files/sp211-printer-app.init $(1)/etc/init.d/sp211-printer-app
+	$(INSTALL_CONF) ./files/sp211-printer-app.config $(1)/etc/config/sp211-printer-app
+	$(INSTALL_DATA) ./files/sp211-printer-app.keep $(1)/lib/upgrade/keep.d/sp211-printer-app
 endef
 
 $(eval $(call BuildPackage,sp211-printer-app))
