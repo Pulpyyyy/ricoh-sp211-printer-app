@@ -261,17 +261,26 @@ static bool sp211_rendjob(pappl_job_t *job, pappl_pr_options_t *options,
   return ok;
 }
 
-/* A document already in the printer's own format is sent unchanged. */
+#define COPY_BUFFER 65536
+
+/* A document already in the printer's own format is sent unchanged. The buffer
+ * is on the heap: this runs in a job thread, and musl gives a thread 128 KB of
+ * stack by default. */
 static bool sp211_printfile(pappl_job_t *job, pappl_pr_options_t *options,
                             pappl_device_t *device) {
   (void)options;
   FILE *f = fopen(papplJobGetFilename(job), "rb");
   if (!f) return false;
-  unsigned char buf[65536];
+  unsigned char *buf = malloc(COPY_BUFFER);
+  if (!buf) {
+    fclose(f);
+    return false;
+  }
   size_t n;
   bool ok = true;
-  while (ok && (n = fread(buf, 1, sizeof buf, f)) > 0)
+  while (ok && (n = fread(buf, 1, COPY_BUFFER, f)) > 0)
     ok = papplDeviceWrite(device, buf, n) == (ssize_t)n;
+  free(buf);
   fclose(f);
   return ok;
 }
