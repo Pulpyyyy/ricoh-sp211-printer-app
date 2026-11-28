@@ -19,12 +19,18 @@ Everything else comes from the official feeds: OpenSSL, zlib and libusb
 - **`libcups24`, not `libcups`.** The packages feed has a `libcups` (CUPS
   2.2.12). It is build-only, never installed on a device, and has no TLS,
   so no IPPS or HTTPS. Both install `libcups.so.2` and the `cups/` headers,
-  so they must not be built in the same tree: `libcups24` conflicts with
-  `libcups`.
+  so they must not be built in the same tree. The `CONFLICTS:=libcups` line
+  of `libcups24` does not prevent it: a build-only package has no Kconfig
+  symbol, so the check never fires. Nothing blocks the clash automatically:
+  do not install `libcups` from the packages feed, nor any package that
+  depends on it, in the tree that builds this feed.
 - **Sources of `sp211-printer-app`.** They are not downloaded: the package
   takes them from the repository that holds the feed, three directories
   above its Makefile. Use the feed in place, inside a clone of the
   repository. `SP211_SRC_DIR=<path>` points to another tree.
+- **Version.** `PKG_VERSION` is that of the last tag (1.0.0), and it is the
+  version the program announces over IPP and MQTT. A build from later
+  commits still announces 1.0.0.
 - **Stack size.** On musl, a thread gets 128 KiB of stack by default. The
   program is linked with `-Wl,-z,stack-size=1048576`: musl then gives 1 MiB
   to every thread created without an explicit size, PAPPL's included.
@@ -33,10 +39,13 @@ Everything else comes from the official feeds: OpenSSL, zlib and libusb
 
 ## Building
 
-With the official SDK image (Docker), from the top of the repository:
+With the official SDK image (Docker), from the top of the repository. The
+container is removed at the end, so the packages are copied to a directory
+outside the repository, writable by the container's user (`buildbot`):
 
 ```sh
-docker run --rm -v "$PWD":/src openwrt/sdk:x86_64-25.12.6 bash -c '
+out=$(mktemp -d); chmod 777 "$out"
+docker run --rm -v "$PWD":/src -v "$out":/out openwrt/sdk:x86_64-25.12.6 bash -c '
   set -e
   [ ! -f setup.sh ] || bash setup.sh
   sed -e "s,https://git.openwrt.org/feed/,https://github.com/openwrt/," \
@@ -48,7 +57,9 @@ docker run --rm -v "$PWD":/src openwrt/sdk:x86_64-25.12.6 bash -c '
   ./scripts/feeds install -p sp211 -f libcups24 pappl sp211-printer-app
   make defconfig
   make package/sp211-printer-app/compile V=s -j"$(nproc)"
-  ls -l bin/packages/x86_64/sp211/'
+  cp -r bin/packages/x86_64/sp211 /out/
+  ls -l /out/sp211'
+echo "$out/sp211"
 ```
 
 In GitHub Actions, with `openwrt/gh-action-sdk`. Leave `FEED_DIR` unset:
@@ -65,9 +76,11 @@ package needs for its sources.
     V: s
 ```
 
-The packages are written to `bin/packages/x86_64/sp211/`: `.apk` files on
-25.12, `.ipk` files on 24.10. The SDK also builds the dependencies from the
-official feeds (OpenSSL, Avahi, D-Bus...), which takes a while.
+The packages are in `$out/sp211/` with Docker, and in
+`${GITHUB_WORKSPACE}/bin/packages/x86_64/sp211/` with `gh-action-sdk`:
+`.apk` files on 25.12, `.ipk` files on 24.10. The SDK also builds the
+dependencies from the official feeds (OpenSSL, Avahi, D-Bus...), which
+takes a while.
 
 The packages are not in a signed feed. On the device, install the three
 together; the other dependencies come from the official feeds:

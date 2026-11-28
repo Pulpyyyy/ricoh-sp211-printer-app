@@ -5,7 +5,9 @@
 # The packages feed has its own "libcups" (CUPS 2.2.12): it is BUILDONLY, so
 # never installed on a device, and built without TLS, so without IPPS or
 # HTTPS. This package builds the library alone from CUPS 2.4, under another
-# name so that both feeds can be used side by side.
+# name, so that the two packages do not share a name when both feeds are
+# declared. They must still not be built in the same tree: both stage
+# libcups.so.2 and the cups/ headers.
 
 include $(TOPDIR)/rules.mk
 
@@ -35,6 +37,8 @@ define Package/libcups24
   TITLE:=CUPS 2.4 client library, with TLS
   URL:=https://openprinting.github.io/cups/
   DEPENDS:=+libopenssl +zlib +libpthread
+  # Documents the clash only: the packages feed's libcups is BUILDONLY and
+  # has no Kconfig symbol, so this check never fires against it.
   CONFLICTS:=libcups
 endef
 
