@@ -18,6 +18,9 @@ that a smart plug can follow.
 
 ## Setting it up
 
+These steps are for Debian (package, source or LXC container). On OpenWrt the
+settings are in UCI: see [On OpenWrt](#on-openwrt).
+
 1. A broker reachable from the printer application's machine, and a login
    on it for the application if the broker asks for one (with Home
    Assistant's Mosquitto add-on: a Home Assistant user, or an entry under
@@ -82,20 +85,20 @@ are accepted too, in any case.
 
 ### All the settings
 
-| Setting | Default | Values |
-|---|---|---|
-| `MQTT_HOST` | not set: MQTT is off | The broker: a host name (`broker.lan`), an IPv4 address (`192.168.1.52`) or an IPv6 address in brackets (`[fd00::52]`). Optionally followed by `:PORT` (`192.168.1.52:1884`), optionally preceded by `mqtt://` or `mqtts://` (`mqtts://broker.lan:8883`); `mqtts://` turns TLS on. |
-| `MQTT_PORT` | `1883`, or `8883` with TLS | The broker's port, 1 to 65535. Wins over a port written in `MQTT_HOST`. |
-| `MQTT_USERNAME` | none | Login on the broker. Not set: no login is sent. |
-| `MQTT_PASSWORD` | none | Its password. |
-| `MQTT_TLS` | `no`, or `yes` with `mqtts://` | MQTT over TLS. Wins over the scheme in `MQTT_HOST`. |
-| `MQTT_CA_FILE` | the system's authorities (`/etc/ssl/certs`) | With TLS: the certificate (PEM) of the authority that signed the broker's certificate; for a self-signed broker certificate, that certificate itself. |
-| `MQTT_CERT_FILE`, `MQTT_KEY_FILE` | none | With TLS, for a broker that asks clients for a certificate: the client's certificate and its private key (PEM, the key without a passphrase). Both or neither. |
-| `MQTT_TLS_INSECURE` | `no` | `yes`: do not check that the broker's certificate carries the name or address used in `MQTT_HOST` (the certificate is still checked against the authority). Only for a broker whose certificate does not name it. |
-| `MQTT_TOPIC` | `sp211-printer-app/NAME` | Base of this printer's topics, `BASE` below; NAME is the printer's name in lower case, other characters replaced by `_` (`SP211` → `sp211`). |
-| `MQTT_DISCOVERY` | `yes` | Home Assistant discovery messages. `no`: none are sent, and a device announced before is removed from Home Assistant. Everything else is the same. |
-| `MQTT_DISCOVERY_PREFIX` | `homeassistant` | Home Assistant's discovery prefix, if it was changed in its MQTT integration. |
-| `PRINTER_WEB_URL` | `http://HOSTNAME:631/` | Link to the printer's web interface, given to Home Assistant (the device's "Visit" link). Set it when the machine's name does not resolve, e.g. `http://192.168.1.14:631/`. |
+| Setting | OpenWrt (UCI) option | Default | Values |
+|---|---|---|---|
+| `MQTT_HOST` | `mqtt_host` | not set: MQTT is off | The broker: a host name (`broker.lan`), an IPv4 address (`192.168.1.52`) or an IPv6 address in brackets (`[fd00::52]`). Optionally followed by `:PORT` (`192.168.1.52:1884`), optionally preceded by `mqtt://` or `mqtts://` (`mqtts://broker.lan:8883`); `mqtts://` turns TLS on. |
+| `MQTT_PORT` | `mqtt_port` | `1883`, or `8883` with TLS | The broker's port, 1 to 65535. Wins over a port written in `MQTT_HOST`. |
+| `MQTT_USERNAME` | `mqtt_username` | none | Login on the broker. Not set: no login is sent. |
+| `MQTT_PASSWORD` | `mqtt_password` | none | Its password. |
+| `MQTT_TLS` | `mqtt_tls` | `no`, or `yes` with `mqtts://` | MQTT over TLS. Wins over the scheme in `MQTT_HOST`. |
+| `MQTT_CA_FILE` | `mqtt_ca_file` | the system's authorities (`/etc/ssl/certs`) | With TLS: the certificate (PEM) of the authority that signed the broker's certificate; for a self-signed broker certificate, that certificate itself. |
+| `MQTT_CERT_FILE`, `MQTT_KEY_FILE` | `mqtt_cert_file`, `mqtt_key_file` | none | With TLS, for a broker that asks clients for a certificate: the client's certificate and its private key (PEM, the key without a passphrase). Both or neither. |
+| `MQTT_TLS_INSECURE` | `mqtt_tls_insecure` | `no` | `yes`: do not check that the broker's certificate carries the name or address used in `MQTT_HOST` (the certificate is still checked against the authority). Only for a broker whose certificate does not name it. |
+| `MQTT_TOPIC` | `mqtt_topic` | `sp211-printer-app/NAME` | Base of this printer's topics, `BASE` below; NAME is the printer's name in lower case, other characters replaced by `_` (`SP211` → `sp211`). |
+| `MQTT_DISCOVERY` | `mqtt_discovery` | `yes` | Home Assistant discovery messages. `no`: none are sent, and a device announced before is removed from Home Assistant. Everything else is the same. |
+| `MQTT_DISCOVERY_PREFIX` | `mqtt_discovery_prefix` | `homeassistant` | Home Assistant's discovery prefix, if it was changed in its MQTT integration. |
+| `PRINTER_WEB_URL` | `printer_web_url` | `http://HOSTNAME:631/` | Link to the printer's web interface, given to Home Assistant (the device's "Visit" link). Set it when the machine's name does not resolve, e.g. `http://192.168.1.14:631/`. |
 
 A value that cannot be read (a port that is not a number, `MQTT_TLS=maybe`,
 a certificate file that does not exist or cannot be read) turns MQTT off
@@ -130,6 +133,40 @@ this file: they are kept in `/var/lib/sp211-printer-app/sp211-mqtt.conf`,
 in the spool directory. When the server is started with `-o state-file=PATH`,
 `sp211-mqtt.conf` is kept in the directory of that file instead, for a system
 whose spool directory is in RAM.
+
+### On OpenWrt
+
+**Not tested yet** on a router.
+
+The OpenWrt package has no `/etc/default/sp211-printer-app`: the same
+settings are the options of the `mqtt` section of
+`/etc/config/sp211-printer-app` (UCI), named in the table above. The service
+passes each option that is set and not empty to the program as the variable of
+the same name; defaults and values are those of the table. The log messages
+name the variable (`MQTT_PORT` for the option `mqtt_port`). The format rules
+above are systemd's and do not apply to UCI: the `uci` command takes any
+value.
+
+```
+uci set sp211-printer-app.mqtt.mqtt_host='192.168.1.52'
+uci set sp211-printer-app.mqtt.mqtt_username='sp211'
+uci set sp211-printer-app.mqtt.mqtt_password='secret'
+uci commit sp211-printer-app
+reload_config
+```
+
+`reload_config` restarts the service if its settings changed. After editing
+the file by hand, run `/etc/init.d/sp211-printer-app reload`. `uci commit`
+rewrites the file without its comments. The package installs it readable by
+root only (mode 600). Read the log with
+`logread -e sp211-printer-app | grep MQTT`.
+
+The power settings changed over MQTT are kept in flash, in
+`/etc/sp211-printer-app/sp211-mqtt.conf`.
+
+With TLS and no `mqtt_ca_file`, the program reads the authorities in
+`/etc/ssl/certs`, and the package does not install any: install
+`ca-certificates`, or set `mqtt_ca_file`.
 
 ### Log messages
 
