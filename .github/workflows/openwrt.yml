@@ -10,6 +10,13 @@ on:
     branches: [dev, main]
   workflow_dispatch:
 
+# One run per branch: a new push cancels the previous run, which would
+# otherwise keep its 12 SDK builds going. No tag starts this workflow on a
+# push, so there is no exception for the v* tags.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
