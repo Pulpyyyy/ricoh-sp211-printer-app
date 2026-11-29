@@ -443,6 +443,122 @@ static bool sp211_printfile(pappl_job_t *job, pappl_pr_options_t *options,
   return ok;
 }
 
+/* ---- PDF documents ------------------------------------------------------- */
+
+#ifdef HAVE_POPPLER
+/* A PDF document is rendered page by page with poppler (src/sp211_pdf.h), in
+ * 8-bit gray, on a sheet of the job's paper size and resolution, and its lines
+ * go through the raster callbacks above, as those of a raster sent by a
+ * client: toner save, resolution, paper size, margins, following the job on
+ * the printer. */
+
+typedef struct {
+  pappl_job_t *job;
+  pappl_pr_options_t *options;
+  pappl_device_t *device;
+  bool failed; /* sp211_rwriteline() failed */
+} pdf_lines_t;
+
+static int pdf_line(void *data, unsigned y, const unsigned char *line) {
+  pdf_lines_t *pl = data;
+  if (papplJobIsCanceled(pl->job)) return 0;
+  if (!sp211_rwriteline(pl->job, pl->options, pl->device, y, line)) {
+    pl->failed = true;
+    return 0;
+  }
+  return 1;
+}
+
+static sp211_pdf_scaling pdf_scaling(pappl_scaling_t s) {
+  switch (s) {
+  case PAPPL_SCALING_FIT: return SP211_PDF_FIT;
+  case PAPPL_SCALING_FILL: return SP211_PDF_FILL;
+  case PAPPL_SCALING_NONE: return SP211_PDF_NONE;
+  default: return SP211_PDF_AUTO; /* auto, auto-fit */
+  }
+}
+
+static bool sp211_pdf_filter(pappl_job_t *job, pappl_device_t *device, void *data) {
+  (void)data;
+  char error[256];
+  sp211_pdf *pdf = sp211_pdf_open(papplJobGetFilename(job), error, sizeof error);
+  if (!pdf) {
+    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to open the PDF document: %s.", error);
+    papplJobSetReasons(job, PAPPL_JREASON_DOCUMENT_FORMAT_ERROR, PAPPL_JREASON_NONE);
+    return false;
+  }
+  unsigned pages = (unsigned)sp211_pdf_pages(pdf);
+  /* gray (sgray_8, force_raster_type), the job's paper size, resolution and
+   * page-ranges */
+  pappl_pr_options_t *options = papplJobCreatePrintOptions(job, pages, false);
+  if (!options) {
+    sp211_pdf_close(pdf);
+    return false;
+  }
+
+  const cups_page_header2_t *hd = &options->header;
+  sp211_raster_layout layout;
+  if (!sp211_raster_layout_for(hd->HWResolution[0], hd->HWResolution[1], &layout)) {
+    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported resolution %dx%d.",
+                (int)hd->HWResolution[0], (int)hd->HWResolution[1]);
+    papplJobDeletePrintOptions(options);
+    sp211_pdf_close(pdf);
+    return false;
+  }
+  sp211_pdf_sheet sheet;
+  memset(&sheet, 0, sizeof sheet);
+  sheet.width = hd->cupsWidth;
+  sheet.height = hd->cupsHeight;
+  sheet.xres = hd->HWResolution[0];
+  sheet.yres = hd->HWResolution[1];
+  /* the imageable area that sp211_rstartpage() keeps */
+  sheet.left = sheet.right = sheet.width > 2 * layout.margin_x ? layout.margin_x : 0;
+  sheet.top = sheet.bottom = sheet.height > 2 * layout.margin_y ? layout.margin_y : 0;
+  sheet.scaling = pdf_scaling(options->print_scaling);
+  papplLogJob(job, PAPPL_LOGLEVEL_INFO, "PDF document: %u page(s), pages %u to %u printed", pages,
+              options->first_page, options->last_page < pages ? options->last_page : pages);
+
+  papplJobSetImpressions(job, (int)options->num_pages);
+  bool ok = sp211_rstartjob(job, options, device);
+  if (!ok) {
+    papplJobDeletePrintOptions(options);
+    sp211_pdf_close(pdf);
+    return false;
+  }
+  unsigned printed = 0;
+  for (unsigned page = options->first_page; page <= options->last_page && page <= pages; page++) {
+    if (papplJobIsCanceled(job)) break;
+    sp211_pdf_placement place;
+    if (sp211_pdf_place(pdf, (int)page, &sheet, &place)) {
+      papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "PDF page %u cannot be read.", page);
+      ok = false;
+      break;
+    }
+    papplJobSetImpressionsCompleted(job, 1);
+    papplLogJob(job, PAPPL_LOGLEVEL_INFO, "PDF page %u: %s, %s, %.1f%% of its size", page,
+                place.rotate ? "turned to landscape" : "as it is",
+                place.scaling == SP211_PDF_FIT ? "fit" : place.scaling == SP211_PDF_FILL ? "fill" : "none",
+                100.0 * place.scale);
+    /* pages counted from 1, as in the header of each page */
+    if (!sp211_rstartpage(job, options, device, ++printed)) {
+      ok = false;
+      break;
+    }
+    pdf_lines_t lines = {job, options, device, false};
+    int rendered = sp211_pdf_render(pdf, (int)page, &sheet, &place, pdf_line, &lines);
+    if (rendered < 0) papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "PDF page %u cannot be rendered.", page);
+    if (rendered < 0 || lines.failed) ok = false;
+    /* a page begun is always ended, so that the printer gets a whole stream */
+    if (!sp211_rendpage(job, options, device, printed)) ok = false;
+    if (!ok) break;
+  }
+  if (!sp211_rendjob(job, options, device)) ok = false;
+  papplJobDeletePrintOptions(options);
+  sp211_pdf_close(pdf);
+  return ok;
+}
+#endif /* HAVE_POPPLER */
+
 /* ---- printer status ---------------------------------------------------- */
 
 #define STATUS_MIN_INTERVAL 30 /* seconds between two reads asked by clients */
