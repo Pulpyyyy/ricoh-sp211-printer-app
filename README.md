@@ -9,8 +9,10 @@ Home Assistant print to it and read its status without any driver.
   [Creative8428/ricoh-sp211-driver](https://github.com/Creative8428/ricoh-sp211-driver).
 - **Reports the printer's state over IPP**: toner level (`printer-supply`,
   `marker-levels`), toner low and empty, the printer's own page counter
-  (`printer-impressions-completed`), its firmware version, and "stopped"
-  while the printer cannot be reached.
+  (`printer-impressions-completed`), its firmware version, "stopped"
+  while the printer cannot be reached, and, during a job, out of paper and
+  the job's real end (not tested on the printer yet; see
+  [Out of paper and the end of a job](#out-of-paper-and-the-end-of-a-job)).
 - **Saves toner** on request (not tried on paper yet): a setting of the
   printer, off by default, or the draft quality of one job; see
   [Toner save](#toner-save).
@@ -264,6 +266,48 @@ buffers and the line buffers; estimated, not measured). The raster from the
 client is read line by line and not stored, so this does not depend on the
 number of pages, and is small for a router with 128 MB.
 
+### Out of paper and the end of a job
+
+**Not tested on the printer yet:** what follows comes from the packets
+captured earlier (docs/STATUS_PROTOCOL.md), not from a job run with this
+version.
+
+While it holds a job, the printer sends a status packet every 3.5 s on its
+USB status endpoint. The application reads it between the pages of a job,
+every 5 s, and after the job's last byte until the printer has released the
+job. It only reads: nothing is sent to the printer for this. From the packet
+it gives:
+
+- **out of paper**: `media-empty` in `printer-state-reasons` while tray 1
+  has no paper, and `media-needed` while a job waits for it. The job's
+  `job-state-message` then says "Out of paper: load paper in tray 1, then
+  press the Start key on the printer."; the printer does not resume by
+  itself;
+- **the pages the printer has finished** in the job, in the job's
+  `job-state-message` ("2 pages printed.") and over MQTT;
+- **the real end of the job**: the job stays "processing" until the printer
+  has released it, and only then becomes "completed". Jobs sent after it
+  wait in the queue meanwhile, and auto power off (MQTT) waits too, since
+  the printer forgets a job it holds when it loses power.
+
+The paper state is known only from those packets: the printer reports an
+empty tray once a job tries to feed a sheet, or once the tray is pulled out
+while it is read. After a job, it is the last one reported; it becomes
+unknown when the printer cannot be reached.
+
+Other ends of a job:
+
+- canceled while the printer holds it: the application stops waiting at
+  once, but the printer keeps the job until its Start key is pressed or it
+  is switched off (the application sends no cancel command to the printer);
+- the printer switched off or unplugged while it holds the job: the job is
+  "aborted", since the printer has lost it;
+- no status packet for 30 s: the job is "completed" once its data is sent,
+  as in the versions before this one.
+
+While the printer has no room left for a job's data, sending waits, and the
+state is read again once it takes data again.
+
 ### MQTT
 
 Set the broker in `/etc/default/sp211-printer-app` (`MQTT_HOST`, and
@@ -282,7 +326,8 @@ pointed at host `HOST`, port `631`, path `/ipp/print/SP211`. It shows:
 
 - the printer state: idle, printing, or stopped while the printer is
   switched off or unplugged; the state sensor's `state_reason` attribute
-  holds `toner-low`, `toner-empty` or `offline`;
+  holds `toner-low`, `toner-empty`, `offline`, and during a job
+  `media-empty` and `media-needed` (out of paper);
 - the toner level ("Black Toner", percent);
 - the page counter ("impressions"), the printer's own lifetime total;
 - the printer's firmware first in the device's firmware field, followed by
@@ -292,8 +337,10 @@ That is all the IPP integration reads. For more, enable MQTT (above): with
 MQTT discovery, the printer then also appears by itself as a device of the
 MQTT integration, with:
 
-- the current job, the jobs waiting, and the last job with its time and
-  result;
+- the current job, the pages the printer has printed of it, the jobs
+  waiting, and the last job with its time and result;
+- the paper state and whether the printer holds a job (out of paper: the
+  "Problem" sensor turns on, and the state's message says what to do);
 - the page counter and the paper misfeeds;
 - buttons for the printer's test and maintenance pages;
 - a "Toner save" switch, the printer's [toner save](#toner-save) setting;
@@ -324,7 +371,7 @@ Tested on one printer: Ricoh SP 211, firmware V1.06, Debian 13, PAPPL 1.3.1.
 | MQTT: test and maintenance pages | verified: both printed on request, printer on; waiting for a printer that is off, and switching it on: implemented, not tested on the printer yet |
 | MQTT: auto power on and off through the blueprint | verified: auto power off after the delay; a job sent from Windows with the printer off switched it on and printed, 20 s after it was sent |
 | Toner save: printer setting (web interface, MQTT, Home Assistant) and `print-quality=draft` | implemented, not tested on paper |
-| Out of paper | not yet: the printer only reports it during a job |
+| Out of paper (`media-empty`, `media-needed`), pages printed, job completed only once the printer has released it (see [Out of paper and the end of a job](#out-of-paper-and-the-end-of-a-job)) | implemented, not tested on the printer |
 | 1200×600 dpi: a page received at 1200×600 dpi is printed in the printer's 1200×600 mode | implemented, not tested on paper; not offered to clients yet, so `print-quality=high` still prints at 600 dpi (see [Resolution](#resolution)) |
 | Pages received at 600×300 dpi (the draft quality of CUPS clients) and 1200×1200 dpi | implemented, not tested on paper |
 | Manual duplex | not supported yet |
