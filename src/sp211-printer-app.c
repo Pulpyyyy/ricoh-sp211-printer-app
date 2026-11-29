@@ -156,6 +156,7 @@ typedef struct {
                         * whose resolution it gives */
   bool hdr_written;
   lilo2_page pg;       /* page being encoded */
+  int pages;           /* pages started in the job (sp211_next_page_number()) */
   sp211_raster_layout layout; /* how the raster of this page is printed */
   unsigned x0, y0;     /* top left corner of the imageable area, in raster pixels */
   unsigned w;          /* imageable width, in raster pixels and in printed dots */
@@ -241,24 +242,26 @@ static bool sp211_rstartjob(pappl_job_t *job, pappl_pr_options_t *options,
 }
 
 static bool sp211_rstartpage(pappl_job_t *job, pappl_pr_options_t *options,
-                             pappl_device_t *device, unsigned page) {
+                             pappl_device_t *device, unsigned pappl_page) {
   (void)device;
+  (void)pappl_page; /* its origin depends on the PAPPL version */
   job_data_t *jd = papplJobGetData(job);
   if (!jd) return false;
+  int page = sp211_next_page_number(&jd->pages);
   const cups_page_header2_t *hd = &options->header;
 
   unsigned fw = hd->cupsWidth, fh = hd->cupsHeight;
   unsigned xres = hd->HWResolution[0], yres = hd->HWResolution[1];
   sp211_raster_layout *l = &jd->layout;
   if (!sp211_raster_layout_for(xres, yres, l)) {
-    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "page %d: unsupported resolution %dx%d", (int)page,
+    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "page %d: unsupported resolution %dx%d", page,
                 (int)xres, (int)yres);
     return false;
   }
   /* 600 or 1200 dots across is a setting of the whole job */
   if (jd->hdr_written && l->hires != jd->hdr.hires) {
     papplLogJob(job, PAPPL_LOGLEVEL_ERROR,
-                "page %d: %dx%d dpi, while the job started at %s dots per inch across", (int)page,
+                "page %d: %dx%d dpi, while the job started at %s dots per inch across", page,
                 (int)xres, (int)yres, jd->hdr.hires ? "1200" : "600");
     return false;
   }
@@ -300,13 +303,13 @@ static bool sp211_rstartpage(pappl_job_t *job, pappl_pr_options_t *options,
   jd->pg.tray = lilo2_tray_code(source);
   jd->pg.media = lilo2_media_code(type);
   jd->pg.flags = LILO2_PAGE_NORMAL;
-  jd->pg.pageno = (int)page; /* PAPPL counts pages from 1 */
+  jd->pg.pageno = page; /* from 1 */
   jd->pg.toner_save = jd->toner_save;
 
   papplLogJob(job, PAPPL_LOGLEVEL_INFO,
               "page %d: raster %dx%d at %dx%d dpi, %d bits, color space %d, size %s (%s), "
               "source %s, type %s, copies %d",
-              (int)page, (int)fw, (int)fh, (int)xres, (int)yres,
+              page, (int)fw, (int)fh, (int)xres, (int)yres,
               (int)hd->cupsBitsPerPixel, (int)hd->cupsColorSpace, size_name, size ? size : "?",
               options->media.source, options->media.type, options->copies);
 

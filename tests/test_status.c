@@ -643,6 +643,20 @@ static void test_raster_layout(void) {
   CHECK(accepted == 6);
 }
 
+/* The page numbers sent for jobs of three pages, as PAPPL calls the driver:
+ * its raster path numbers them from 1 (1.3.1) or from 0 (1.4.13). The
+ * printer gets 1, 2, 3 both times. */
+static void test_page_numbers(void) {
+  for (unsigned origin = 0; origin <= 1; origin++) {
+    int pages = 0; /* a new job */
+    for (unsigned pappl_page = origin; pappl_page < origin + 3; pappl_page++) {
+      int sent = sp211_next_page_number(&pages);
+      CHECK(sent == (int)(pappl_page - origin) + 1);
+    }
+    CHECK(pages == 3);
+  }
+}
+
 /* The list announced to clients. PAPPL takes entry 0 for draft, entry
  * count / 2 for normal and the last one for high. */
 static void test_announced_resolutions(void) {
@@ -1160,6 +1174,7 @@ int main(void) {
   test_mqtt_settings_path();
   test_toner_save();
   test_raster_layout();
+  test_page_numbers();
   test_announced_resolutions();
   test_track_decode();
   test_track_normal();

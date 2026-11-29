@@ -74,6 +74,13 @@ typedef struct {
  * for any other. */
 int sp211_raster_layout_for(unsigned xres, unsigned yres, sp211_raster_layout *l);
 
+/* The page number for the GDIP header of the next page of a job: 1 for the
+ * first one, then 2, 3... *pages is the job's own count, 0 when it starts.
+ * The number PAPPL gives the page is not used: its raster path counts from 1
+ * in PAPPL 1.3.1 and from 0 in 1.4.13, and its image path gives every copy the
+ * same number. */
+int sp211_next_page_number(int *pages);
+
 /* The resolutions announced to clients, in dots per inch, the same across and
  * down: 600, 600 and 1200. The 600 is there twice on purpose. When PAPPL picks
  * the resolution of a job itself, it takes the first entry for
