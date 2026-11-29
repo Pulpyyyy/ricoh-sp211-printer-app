@@ -74,6 +74,19 @@ build/test_encoder: tests/test_encoder.c $(ENCODER) src/lilo2.h src/dither_matri
 	mkdir -p build
 	$(CC) $(CFLAGS) -Isrc -I$(JBIG) $(CPPFLAGS) $(LDFLAGS) -o $@ tests/test_encoder.c $(ENCODER)
 
+# PDF filter (src/sp211_pdf.cc) rendered to images, to compare it with other
+# renderers (tools/pdf_compare.sh). Not built by default; needs
+# libpoppler-cpp-dev.
+CXX      ?= g++
+CXXFLAGS ?= -O2 -Wall -Wextra
+POPPLER_CFLAGS = $(shell $(PKG_CONFIG) --cflags poppler-cpp 2>/dev/null)
+POPPLER_LIBS   = $(shell $(PKG_CONFIG) --libs poppler-cpp 2>/dev/null || echo -lpoppler-cpp)
+build/pdf2pgm: tools/pdf2pgm.c src/sp211_pdf.cc src/sp211_pdf.h src/sp211_config.h
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -std=c++17 -Isrc $(POPPLER_CFLAGS) $(CPPFLAGS) -c -o build/sp211_pdf.o src/sp211_pdf.cc
+	$(CC) $(CFLAGS) -Isrc $(CPPFLAGS) $(LDFLAGS) -o $@ tools/pdf2pgm.c build/sp211_pdf.o \
+	    $(POPPLER_LIBS) -lstdc++
+
 test: build/test_status build/test_encoder build/lilo2check
 	./build/test_status
 	python3 tests/test_gdi_status.py

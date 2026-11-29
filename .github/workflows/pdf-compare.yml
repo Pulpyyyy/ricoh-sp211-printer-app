@@ -1,0 +1,81 @@
+# Compares the PDF filter (poppler) with Ghostscript, the renderer of CUPS
+# clients (tools/pdf_compare.sh), on Debian 13. Nothing is printed. The report
+# is in the run's summary, the images in its artifact.
+name: PDF compare
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'src/sp211_pdf.*'
+      - 'tools/pdf2pgm.c'
+      - 'tools/make_test_pdf.py'
+      - 'tools/compare_pgm.py'
+      - 'tools/pdf_compare.sh'
+      - '.github/workflows/pdf-compare.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    steps:
+      - name: Install poppler only
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential pkg-config libpoppler-cpp-dev python3 python3-numpy python3-pil \
+            time fontconfig ca-certificates git
+
+      - uses: actions/checkout@v4
+
+      # A minimal system, as a small LXC container may be: the fonts that
+      # poppler's own dependencies bring, and no more.
+      - name: Render with the fonts of a minimal system
+        run: |
+          mkdir -p build/pdf-compare
+          make build/pdf2pgm
+          python3 tools/make_test_pdf.py build/pdf-compare/test.pdf
+          echo "Helvetica: $(fc-match Helvetica)" > build/pdf-compare/minimal-fonts.txt
+          echo "fonts: $(fc-list | wc -l)" >> build/pdf-compare/minimal-fonts.txt
+          ./build/pdf2pgm build/pdf-compare/test.pdf 600 none build/pdf-compare/minimal600 \
+            | tee -a build/pdf-compare/minimal-fonts.txt
+
+      - name: Install Ghostscript
+        run: apt-get install -y --no-install-recommends ghostscript
+
+      - name: Compare
+        run: |
+          sh tools/pdf_compare.sh build/pdf-compare > build/pdf-compare/report.md
+          {
+            echo
+            echo "### Text with the fonts of a minimal system (before Ghostscript and its fonts)"
+            echo
+            echo '```'
+            cat build/pdf-compare/minimal-fonts.txt
+            echo '```'
+            echo
+            echo "| page | ink A % | ink B % | mean difference (0-255) | pixels that differ % |"
+            echo "|---|---|---|---|---|"
+            for page in 1 2; do
+              python3 tools/compare_pgm.py build/pdf-compare/gs600-$page.pgm \
+                build/pdf-compare/minimal600-$page.pgm "page $page, 600 dpi, minimal fonts" \
+                build/pdf-compare/minimal-page$page-600
+            done
+          } >> build/pdf-compare/report.md
+          cat build/pdf-compare/report.md >> "$GITHUB_STEP_SUMMARY"
+          cat build/pdf-compare/report.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdf-compare
+          path: |
+            build/pdf-compare/*.png
+            build/pdf-compare/*.md
+            build/pdf-compare/*.log
+            build/pdf-compare/*.txt
+            build/pdf-compare/test.pdf
+          if-no-files-found: error
