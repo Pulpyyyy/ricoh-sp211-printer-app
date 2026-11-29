@@ -137,3 +137,45 @@ void sp211_restart_marker_path(const char *state_file, char *out, size_t size) {
 bool sp211_restart_hold_queue(int active_jobs, bool queue_stopped) {
   return active_jobs > 1 && !queue_stopped;
 }
+
+void sp211_restart_offline_path(const char *state_file, char *out, size_t size) {
+  snprintf(out, size, "%s.offline", state_file);
+}
+
+bool sp211_restart_set_marker(const char *path, bool on) {
+  if (!on) return !unlink(path) || errno == ENOENT;
+  FILE *f = fopen(path, "w");
+  return f && !fclose(f);
+}
+
+bool sp211_restart_has_marker(const char *path) { return !access(path, F_OK); }
+
+bool sp211_restart_follow_stop(sp211_pending_stop *stop, sp211_queue_state queue,
+                               int processing_job, bool job_waiting) {
+  if (!stop->on) return false;
+  if (processing_job) {
+    if (stop->job && stop->job != processing_job) {
+      stop->on = false;
+      return true;
+    }
+    stop->job = processing_job;
+  } else if (queue == SP211_QUEUE_STOPPED || (queue == SP211_QUEUE_IDLE && !job_waiting)) {
+    stop->on = false;
+  }
+  return false;
+}
+
+sp211_offline_action sp211_restart_offline_step(const sp211_offline_input *in) {
+  if (in->held) {
+    if (in->lifted) return SP211_OFFLINE_FORGET;
+    if (in->stop_pending) return SP211_OFFLINE_NONE;
+    if (in->queue == SP211_QUEUE_PROCESSING || in->job_processing) return SP211_OFFLINE_FORGET;
+  }
+  bool gone = in->read && !in->online;
+  if (in->queue == SP211_QUEUE_IDLE && (in->offline_reads >= 2 || (in->held && gone)))
+    return SP211_OFFLINE_STOP;
+  if (!in->held) return SP211_OFFLINE_NONE;
+  if (in->read && in->online && !in->stopping) /* no job starts while stopping */
+    return SP211_OFFLINE_RESUME;
+  return SP211_OFFLINE_NONE;
+}

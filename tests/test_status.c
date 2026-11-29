@@ -1047,6 +1047,134 @@ static void test_restart_file(void) {
   CHECK(!sp211_restart_hold_queue(0, false));
 }
 
+/* The queue stopped while the printer cannot be reached, across restarts. */
+static sp211_offline_action offline_step(bool held, sp211_queue_state queue, bool online,
+                                         int offline_reads) {
+  sp211_offline_input in = {.held = held, .queue = queue, .read = true, .online = online,
+                            .offline_reads = offline_reads};
+  return sp211_restart_offline_step(&in);
+}
+
+static void test_offline_queue(void) {
+  /* two failed reads stop an idle queue, one does not */
+  CHECK(offline_step(false, SP211_QUEUE_IDLE, false, 1) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(false, SP211_QUEUE_IDLE, false, 2) == SP211_OFFLINE_STOP);
+  CHECK(offline_step(false, SP211_QUEUE_PROCESSING, false, 2) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(false, SP211_QUEUE_IDLE, true, 0) == SP211_OFFLINE_NONE);
+
+  /* stopped by the application, then a restart with the printer there: the
+   * queue is resumed, whether PAPPL loads it stopped (1.4.13) or idle
+   * (1.3.1) */
+  CHECK(offline_step(true, SP211_QUEUE_STOPPED, true, 0) == SP211_OFFLINE_RESUME);
+  CHECK(offline_step(true, SP211_QUEUE_IDLE, true, 0) == SP211_OFFLINE_RESUME);
+
+  /* a stop made by a person is never lifted */
+  CHECK(offline_step(false, SP211_QUEUE_STOPPED, true, 0) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(false, SP211_QUEUE_STOPPED, false, 1) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(false, SP211_QUEUE_STOPPED, false, 5) == SP211_OFFLINE_NONE);
+
+  /* the printer is not there: no resume; a queue loaded idle is stopped
+   * again at once */
+  CHECK(offline_step(true, SP211_QUEUE_STOPPED, false, 1) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(true, SP211_QUEUE_STOPPED, false, 9) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(true, SP211_QUEUE_IDLE, false, 1) == SP211_OFFLINE_STOP);
+
+  /* nothing is resumed before the printer has been read, or while stopping */
+  sp211_offline_input in = {.held = true, .queue = SP211_QUEUE_STOPPED};
+  CHECK(sp211_restart_offline_step(&in) == SP211_OFFLINE_NONE);
+  in.queue = SP211_QUEUE_IDLE;
+  CHECK(sp211_restart_offline_step(&in) == SP211_OFFLINE_NONE);
+  in.read = in.online = in.stopping = true;
+  CHECK(sp211_restart_offline_step(&in) == SP211_OFFLINE_NONE);
+
+  /* resumed by someone else and processing: a stop made during that job is
+   * theirs */
+  CHECK(offline_step(true, SP211_QUEUE_PROCESSING, false, 2) == SP211_OFFLINE_FORGET);
+  CHECK(offline_step(true, SP211_QUEUE_PROCESSING, true, 0) == SP211_OFFLINE_FORGET);
+}
+
+/* One tick on a held queue, with its pending stop. */
+static sp211_offline_action pending_tick(sp211_pending_stop *stop, sp211_queue_state queue,
+                                         int processing_job, bool job_waiting, bool online) {
+  sp211_offline_input in = {.held = true, .queue = queue, .job_processing = processing_job != 0,
+                            .read = true, .online = online, .offline_reads = online ? 0 : 2};
+  in.lifted = sp211_restart_follow_stop(stop, queue, processing_job, job_waiting);
+  in.stop_pending = stop->on;
+  return sp211_restart_offline_step(&in);
+}
+
+/* A job that starts as the application stops the queue: the stop is pending. */
+static void test_pending_stop(void) {
+  /* no job: the stop takes effect at once, whatever waits */
+  sp211_pending_stop stop = {.on = true};
+  CHECK(!sp211_restart_follow_stop(&stop, SP211_QUEUE_STOPPED, 0, true));
+  CHECK(!stop.on);
+
+  /* the job prints: the queue stays held and is left alone; once it has ended
+   * and the queue is stopped, it is resumed when the printer answers */
+  stop = (sp211_pending_stop){.on = true};
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 7, false, false) == SP211_OFFLINE_NONE);
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 7, false, true) == SP211_OFFLINE_NONE);
+  CHECK(stop.on && stop.job == 7);
+  /* the job's filter has failed, PAPPL has yet to end the job */
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 0, false, true) == SP211_OFFLINE_NONE);
+  CHECK(stop.on);
+  CHECK(pending_tick(&stop, SP211_QUEUE_STOPPED, 0, false, true) == SP211_OFFLINE_RESUME);
+  CHECK(!stop.on);
+
+  /* the device cannot be opened: the queue shows stopped with the job
+   * processing, which ends nothing; nor does the open that succeeds */
+  stop = (sp211_pending_stop){.on = true};
+  CHECK(pending_tick(&stop, SP211_QUEUE_STOPPED, 7, false, true) == SP211_OFFLINE_NONE);
+  CHECK(stop.on);
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 7, false, true) == SP211_OFFLINE_NONE);
+  CHECK(pending_tick(&stop, SP211_QUEUE_STOPPED, 0, false, false) == SP211_OFFLINE_NONE);
+  CHECK(!stop.on);
+  CHECK(pending_tick(&stop, SP211_QUEUE_STOPPED, 0, true, true) == SP211_OFFLINE_RESUME);
+
+  /* PAPPL 1.4.13, before the job's thread has started: idle, job pending */
+  stop = (sp211_pending_stop){.on = true};
+  CHECK(pending_tick(&stop, SP211_QUEUE_IDLE, 0, true, false) == SP211_OFFLINE_NONE);
+  CHECK(pending_tick(&stop, SP211_QUEUE_IDLE, 0, true, true) == SP211_OFFLINE_NONE);
+  CHECK(stop.on && !stop.job);
+
+  /* resumed by someone else during the job, then another job starts: the
+   * queue is forgotten, so that their next stop stays */
+  stop = (sp211_pending_stop){.on = true, .job = 7};
+  CHECK(pending_tick(&stop, SP211_QUEUE_IDLE, 7, true, false) == SP211_OFFLINE_NONE);
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 8, false, false) == SP211_OFFLINE_FORGET);
+  CHECK(!stop.on);
+
+  /* resumed by someone else, nothing left to print: any idle queue again */
+  stop = (sp211_pending_stop){.on = true, .job = 7};
+  CHECK(pending_tick(&stop, SP211_QUEUE_IDLE, 0, false, false) == SP211_OFFLINE_STOP);
+  CHECK(!stop.on);
+
+  /* with no pending stop, a job processing means that someone else resumed the
+   * queue, whatever its state shows: nothing is resumed during a job */
+  stop = (sp211_pending_stop){.on = false};
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 7, false, true) == SP211_OFFLINE_FORGET);
+  CHECK(pending_tick(&stop, SP211_QUEUE_STOPPED, 7, false, true) == SP211_OFFLINE_FORGET);
+  CHECK(pending_tick(&stop, SP211_QUEUE_IDLE, 7, false, false) == SP211_OFFLINE_FORGET);
+}
+
+/* The marker that keeps "stopped by the application" across a restart. */
+static void test_offline_marker(void) {
+  const char *state_file = "build/test_offline.state";
+  char marker[64];
+  sp211_restart_offline_path(state_file, marker, sizeof marker);
+  CHECK(!strcmp(marker, "build/test_offline.state.offline"));
+  remove(marker);
+  CHECK(!sp211_restart_has_marker(marker)); /* a stop by a person leaves none */
+  CHECK(sp211_restart_set_marker(marker, true));
+  CHECK(sp211_restart_has_marker(marker)); /* read back at the next start */
+  CHECK(sp211_restart_set_marker(marker, true));
+  CHECK(sp211_restart_set_marker(marker, false));
+  CHECK(!sp211_restart_has_marker(marker));
+  CHECK(sp211_restart_set_marker(marker, false)); /* already gone */
+  CHECK(!sp211_restart_set_marker("build/no-such-dir/x.offline", true));
+}
+
 typedef struct {
   sp211_track *t;
   time_t now;
@@ -1185,6 +1313,9 @@ int main(void) {
   test_track_stop();
   test_restart_job_line();
   test_restart_file();
+  test_offline_queue();
+  test_pending_stop();
+  test_offline_marker();
   test_track_stream();
   test_track_message_size();
   test_state_paper();
