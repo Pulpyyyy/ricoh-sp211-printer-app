@@ -25,6 +25,11 @@ Everything else comes from the official feeds: OpenSSL, zlib and libusb
   symbol, so the check never fires. Nothing blocks the clash automatically:
   do not install `libcups` from the packages feed, nor any package that
   depends on it, in the tree that builds this feed.
+- **Patch of `libcups24`.** CUPS 2.4.20 does not build without DNS-SD
+  (`dest.c`: no member named `num_local`). `libcups24/patches/` holds the
+  upstream fix, two lines in `cups/dest.c` (OpenPrinting/cups issue #1739,
+  commit 23a183b). Remove it when `PKG_VERSION` moves to a release that has
+  it.
 - **Sources of `sp211-printer-app`.** They are not downloaded: the package
   takes them from the repository that holds the feed, three directories
   above its Makefile. Use the feed in place, inside a clone of the
