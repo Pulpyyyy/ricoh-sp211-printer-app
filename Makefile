@@ -65,9 +65,9 @@ build/lilo2check: tools/lilo2check.c $(JBIG)/jbig.c $(JBIG)/jbig_ar.c
 	$(CC) $(CFLAGS) -I$(JBIG) $(CPPFLAGS) $(LDFLAGS) -o $@ tools/lilo2check.c $(JBIG)/jbig.c $(JBIG)/jbig_ar.c
 
 # Unit tests: no printer, no PAPPL, no libusb.
-build/test_status: tests/test_status.c $(STATUS) $(HEADERS)
+build/test_status: tests/test_status.c $(STATUS) $(ENCODER) $(HEADERS)
 	mkdir -p build
-	$(CC) $(CFLAGS) -Isrc $(CPPFLAGS) $(LDFLAGS) -o $@ tests/test_status.c $(STATUS)
+	$(CC) $(CFLAGS) -Isrc -I$(JBIG) $(CPPFLAGS) $(LDFLAGS) -o $@ tests/test_status.c $(STATUS) $(ENCODER)
 
 # Regression test of the print encoder: test pages, decoded by lilo2check and
 # compared with the references in tests/data/.

@@ -222,8 +222,12 @@ static bool sp211_rstartjob(pappl_job_t *job, pappl_pr_options_t *options,
   papplJobSetData(job, jd);
 
   lilo2_job *hdr = &jd->hdr;
-  /* PAPPL sends each page once; the printer makes the copies itself. */
-  hdr->copies = options->copies > 0 ? options->copies : 1;
+  /* The printer makes the copies of a client's raster; PAPPL sends the page of
+   * a JPEG or PNG image once for each copy (sp211_header_copies()). */
+  const char *format = papplJobGetFormat(job);
+  hdr->copies = sp211_header_copies(format, options->copies);
+  papplLogJob(job, PAPPL_LOGLEVEL_INFO, "%s: copies %d, %d in the job header",
+              format ? format : "?", options->copies, hdr->copies);
   /* options->vendor only holds the attributes the job carries, not the
    * printer's defaults */
   jd->toner_save = sp211_toner_save((int)options->print_quality,

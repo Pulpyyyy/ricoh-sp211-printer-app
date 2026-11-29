@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "lilo2.h"
 #include "sp211_config.h"
 #include "sp211_json.h"
 #include "sp211_power.h"
@@ -656,6 +657,65 @@ static void test_page_numbers(void) {
     }
     CHECK(pages == 3);
   }
+}
+
+/* The stream of a job of one page asking for copies, with the page sent
+ * page_sends times, as the driver writes it. Gives the copies field of its job
+ * header and the number of its pages. */
+static void copies_of_stream(const char *format, int copies, int page_sends, int *header,
+                             int *pages) {
+  lilo2_buf out = {0};
+  lilo2_job job = {0};
+  job.copies = sp211_header_copies(format, copies);
+  lilo2_job_header(&out, &job);
+
+  unsigned char ink[128] = {0};
+  int count = 0;
+  for (int n = 0; n < page_sends; n++) {
+    lilo2_page pg;
+    memset(&pg, 0, sizeof pg);
+    pg.width = sizeof ink;
+    pg.height = 8;
+    pg.pageno = sp211_next_page_number(&count);
+    CHECK(lilo2_page_begin(&pg, &out) == 0);
+    for (unsigned y = 0; y < pg.height; y++) lilo2_page_line(&pg, ink);
+    lilo2_page_end(&pg);
+  }
+  lilo2_job_end(&out);
+
+  /* GDIJ is first, its copies field a 16-bit big-endian number at byte 10 */
+  CHECK(out.len > 12 && !memcmp(out.d, "GDIJ", 4));
+  *header = out.d[10] << 8 | out.d[11];
+  *pages = 0;
+  for (size_t i = 0; i + 4 <= out.len; i++)
+    if (!memcmp(out.d + i, "GDIP", 4)) (*pages)++;
+  lilo2_buf_free(&out);
+}
+
+/* Three copies, as PAPPL calls the driver: its raster path sends the page once,
+ * its image path (JPEG, PNG) once for each copy. Either way the printer must
+ * be asked for three sheets, not nine. */
+static void test_copies(void) {
+  static const char *const rasters[] = {"image/pwg-raster", "image/urf"};
+  static const char *const images[] = {"image/jpeg", "image/png"};
+  int header, pages;
+
+  for (int i = 0; i < 2; i++) {
+    copies_of_stream(rasters[i], 3, 1, &header, &pages);
+    CHECK(header == 3);
+    CHECK(pages == 1);
+
+    copies_of_stream(images[i], 3, 3, &header, &pages);
+    CHECK(header == 1);
+    CHECK(pages == 3);
+  }
+
+  CHECK(sp211_header_copies("image/pwg-raster", 1) == 1);
+  CHECK(sp211_header_copies("image/pwg-raster", 0) == 1);
+  CHECK(sp211_header_copies("image/jpeg", 1) == 1);
+  /* not a format of PAPPL's raster path */
+  CHECK(sp211_header_copies("application/octet-stream", 3) == 1);
+  CHECK(sp211_header_copies(NULL, 3) == 1);
 }
 
 /* The list announced to clients. PAPPL takes entry 0 for draft, entry
@@ -1476,6 +1536,7 @@ int main(void) {
   test_toner_save();
   test_raster_layout();
   test_page_numbers();
+  test_copies();
   test_announced_resolutions();
   test_track_decode();
   test_track_normal();

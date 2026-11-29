@@ -49,6 +49,12 @@ int sp211_toner_save(int print_quality, const char *job_value, int printer_defau
 
 int sp211_next_page_number(int *pages) { return ++*pages; }
 
+int sp211_header_copies(const char *format, int copies) {
+  /* compared as PAPPL compares them to choose its raster path */
+  int raster = format && (!strcmp(format, "image/pwg-raster") || !strcmp(format, "image/urf"));
+  return raster && copies > 1 ? copies : 1;
+}
+
 const int sp211_resolutions[SP211_NUM_RESOLUTIONS] = {600, 600, 1200};
 
 int sp211_raster_layout_for(unsigned xres, unsigned yres, sp211_raster_layout *l) {
