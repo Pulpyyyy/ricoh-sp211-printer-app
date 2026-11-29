@@ -52,7 +52,9 @@ endef
 # has that directory.
 # --sysconfdir: libcups and PAPPL keep the TLS credentials in /etc/cups/ssl.
 # --with-dnssd=no: PAPPL does its own DNS-SD; libcups only needs it to
-# browse for printers, which nothing here does.
+# browse for printers, which nothing here does. CUPS 2.4.20 does not build
+# this way: patches/001-fix-build-without-dnssd.patch is the upstream fix
+# (OpenPrinting/cups issue #1739, commit 23a183b), for the next 2.4 release.
 CONFIGURE_ARGS += \
 	--libdir=/usr/lib \
 	--sysconfdir=/etc \
