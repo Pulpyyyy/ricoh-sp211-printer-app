@@ -49,6 +49,25 @@ sudo sp211-printer-app add -d SP211 -m ricoh_sp211 \
 the service. The packages are built by GitHub Actions in a Debian 13
 container, with the tests run before packaging (`packaging/build-deb.sh`).
 
+#### Development build
+
+The latest packages of the `dev` branch are in the
+[dev-build](https://github.com/Pulpyyyy/ricoh-sp211-printer-app/releases/tag/dev-build)
+prerelease, replaced after each push to that branch once both architectures
+are built and tested by GitHub Actions. They have **not been tested on the
+printer**. To install or update, as root, without a GitHub account (for arm64,
+replace `amd64` in the address):
+
+```
+curl -fLo /tmp/sp211.deb https://github.com/Pulpyyyy/ricoh-sp211-printer-app/releases/download/dev-build/sp211-printer-app_amd64.deb &&
+apt install --allow-downgrades /tmp/sp211.deb
+```
+
+`--allow-downgrades` is needed because their version, `0.0.0~git...`, which
+ends with the commit, is older for `apt` than any release. The installation
+restarts the service: do not run it during a print job. A new queue is added as
+above.
+
 ### From source
 
 On Debian 13 (or Ubuntu), with the printer on USB:

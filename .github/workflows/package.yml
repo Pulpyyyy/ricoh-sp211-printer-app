@@ -1,10 +1,11 @@
-# Builds the Debian 13 packages (amd64 and arm64) on every push and pull
-# request; on a version tag (v1.2.3) also attaches them to a GitHub release.
+# Builds the Debian 13 packages (amd64 and arm64) on every push to main or dev
+# and on every pull request; on a version tag (v1.2.3) also attaches them to a
+# GitHub release, and on dev to the "dev-build" prerelease.
 name: Package
 
 on:
   push:
-    branches: [main]
+    branches: [dev, main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -57,8 +58,61 @@ jobs:
           path: build/*.deb
           if-no-files-found: error
 
+  # The latest packages of dev, not tested on the printer, at an address that
+  # does not change and needs no GitHub account. The "dev-build" tag follows
+  # the published commit; it does not match v*, and the prerelease is never the
+  # latest release.
+  dev-build:
+    if: github.ref == 'refs/heads/dev'
+    needs: deb
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: dev-build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the packages as the dev-build prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A run for an older commit, finishing late or run again, must not
+          # replace newer packages.
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/dev" --jq .object.sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::dev is now at $head: nothing published"
+            exit 0
+          fi
+
+          # The same file names for every build.
+          for arch in amd64 arm64; do
+            mv dist/sp211-printer-app_*_"$arch".deb "dist/sp211-printer-app_$arch.deb"
+          done
+
+          if gh api "repos/$GH_REPO/git/ref/tags/dev-build" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/dev-build" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh api "repos/$GH_REPO/git/refs" \
+              -f ref=refs/tags/dev-build -f sha="$GITHUB_SHA" >/dev/null
+          fi
+
+          notes="Debian 13 (trixie) packages for amd64 and arm64, built from the dev branch at commit $GITHUB_SHA. Not tested on the printer; for a stable version, use the latest release."
+          if gh release view dev-build >/dev/null 2>&1; then
+            gh release edit dev-build --prerelease --notes "$notes"
+          else
+            gh release create dev-build --verify-tag --prerelease --latest=false \
+              --title "Development build" --notes "$notes"
+          fi
+          gh release upload dev-build dist/*.deb --clobber
+
   release:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     needs: deb
     runs-on: ubuntu-24.04
     permissions:
