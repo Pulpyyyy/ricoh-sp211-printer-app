@@ -457,8 +457,10 @@ static time_t poll_until;        /* read every STATUS_TICK seconds until then */
 static bool misfeeds_due = true; /* read the misfeed counters at the next read */
 static sp211_app_status app_status = {.toner_percent = -1};
 static int offline_reads;        /* consecutive reads that found no printer, whoever asked */
-/* used by status_timer() only */
-static bool stopped_offline; /* we stopped the printer because it could not be reached */
+/* We stopped the queue because the printer could not be reached; also kept in
+ * STATE-FILE.offline (src/sp211_restart.h). Read back by system_cb(), then
+ * used by status_timer() only. */
+static bool stopped_offline;
 
 static char state_file[1024]; /* PAPPL's state file, set by system_cb() */
 
@@ -900,14 +902,77 @@ static void status_each_printer(pappl_printer_t *printer, void *data) {
   if (t->due) t->result = update_status(printer, true);
 }
 
+/* Resumes a queue that the application stopped. papplPrinterResume() does
+ * not make PAPPL save its state: 1.4.13 could keep the queue saved as
+ * stopped, and load it back so once the marker is gone. Writing a setting
+ * back unchanged makes PAPPL save (src/sp211_restart.h). */
+static void resume_queue(pappl_printer_t *printer) {
+  papplPrinterResume(printer);
+  papplPrinterSetMaxCompletedJobs(printer, papplPrinterGetMaxCompletedJobs(printer));
+}
+
+/* Records that the application holds the queue stopped, or not any more. */
+static void set_stopped_offline(pappl_printer_t *printer, bool on) {
+  if (stopped_offline == on) return;
+  stopped_offline = on;
+  char marker[sizeof state_file + 16];
+  sp211_restart_offline_path(state_file, marker, sizeof marker);
+  if (!sp211_restart_set_marker(marker, on))
+    papplLogPrinter(printer, PAPPL_LOGLEVEL_WARN, "Unable to %s '%s': %s",
+                    on ? "create" : "remove", marker, strerror(errno));
+}
+
+static sp211_queue_state queue_state(pappl_printer_t *printer) {
+  ipp_pstate_t s = papplPrinterGetState(printer);
+  if (s == IPP_PSTATE_PROCESSING) return SP211_QUEUE_PROCESSING;
+  return s == IPP_PSTATE_STOPPED ? SP211_QUEUE_STOPPED : SP211_QUEUE_IDLE;
+}
+
+/* Stops the queue of a printer that cannot be reached, and resumes the queue
+ * so stopped once it answers (sp211_restart_offline_step()). */
+static void follow_reachability(pappl_printer_t *printer, bool stopping) {
+  sp211_offline_input in = {.held = stopped_offline, .stopping = stopping};
+  pthread_mutex_lock(&status_lock);
+  in.read = app_status.read;
+  in.online = app_status.online;
+  in.offline_reads = offline_reads;
+  pthread_mutex_unlock(&status_lock);
+  in.queue = queue_state(printer);
+
+  switch (sp211_restart_offline_step(&in)) {
+    case SP211_OFFLINE_STOP:
+      papplLogPrinter(printer, PAPPL_LOGLEVEL_INFO, "Printer not reachable, stopping the queue.");
+      set_stopped_offline(printer, true); /* first: the process may end here */
+      papplPrinterPause(printer);
+      if (queue_state(printer) == SP211_QUEUE_PROCESSING) {
+        /* a job started just now, and PAPPL would stop the queue when it
+         * ends: take that back; a later tick stops it if it still has to */
+        papplPrinterResume(printer);
+        set_stopped_offline(printer, false);
+      }
+      break;
+    case SP211_OFFLINE_RESUME:
+      papplLogPrinter(printer, PAPPL_LOGLEVEL_INFO, "Printer reachable again, resuming the queue.");
+      /* first: a marker left behind could lift a later stop made by hand */
+      set_stopped_offline(printer, false);
+      resume_queue(printer);
+      break;
+    case SP211_OFFLINE_FORGET:
+      set_stopped_offline(printer, false);
+      break;
+    case SP211_OFFLINE_NONE:
+      break;
+  }
+}
+
 /* Runs every STATUS_TICK seconds and reads the printer when nobody else did
  * for STATUS_TIMER seconds, or every tick while sp211_app_poll_soon() asked
  * for it. Reads also happen when clients ask for the printer's state
  * (app_status_cb(), every 30 s at most): whoever made them, two reads in a
  * row that cannot reach the printer stop it (jobs then wait in the queue),
- * and a read that reaches it again resumes it; a printer that someone else
- * stopped is left alone. PAPPL runs timers under the system read lock,
- * which pause and resume do not take. */
+ * and a read that reaches it again resumes it, also after a restart; a queue
+ * that someone else stopped is left alone. PAPPL runs timers under the system
+ * read lock, which pause, resume and the printer's setters do not take. */
 static bool status_timer(pappl_system_t *system, void *data) {
   (void)data;
   static bool resume_checked;
@@ -939,27 +1004,12 @@ static bool status_timer(pappl_system_t *system, void *data) {
       if (papplPrinterGetState(t.printer) != IPP_PSTATE_PROCESSING) {
         papplLogPrinter(t.printer, PAPPL_LOGLEVEL_INFO,
                         "Resuming the queue stopped when the service last stopped.");
-        papplPrinterResume(t.printer);
+        resume_queue(t.printer);
       }
     }
   }
 
-  pthread_mutex_lock(&status_lock);
-  int failed = offline_reads;
-  bool answers = app_status.read && app_status.online;
-  pthread_mutex_unlock(&status_lock);
-
-  if (failed >= 2 && papplPrinterGetState(t.printer) == IPP_PSTATE_IDLE) {
-    papplLogPrinter(t.printer, PAPPL_LOGLEVEL_INFO, "Printer not reachable, stopping the queue.");
-    papplPrinterPause(t.printer);
-    stopped_offline = true;
-  } else if (answers && stopped_offline && !stopping) { /* no job starts while stopping */
-    stopped_offline = false;
-    if (papplPrinterGetState(t.printer) == IPP_PSTATE_STOPPED) {
-      papplLogPrinter(t.printer, PAPPL_LOGLEVEL_INFO, "Printer reachable again, resuming the queue.");
-      papplPrinterResume(t.printer);
-    }
-  }
+  follow_reachability(t.printer, stopping);
   pthread_mutex_lock(&status_lock);
   app_status.stopped_offline = stopped_offline;
   pthread_mutex_unlock(&status_lock);
@@ -1145,6 +1195,11 @@ static pappl_system_t *system_cb(int num_options, cups_option_t *options, void *
    * version list is set now, before the server runs: a printer switched off
    * at start-up shows its firmware after the next restart only. */
   papplSystemLoadState(system, state_file);
+  /* a queue that we had stopped when the service last ended is still ours to
+   * resume */
+  char offline_marker[sizeof state_file + 16];
+  sp211_restart_offline_path(state_file, offline_marker, sizeof offline_marker);
+  stopped_offline = app_status.stopped_offline = sp211_restart_has_marker(offline_marker);
   set_versions(system, app_status.firmware);
   papplSystemAddTimerCallback(system, time(NULL) + STATUS_TICK, STATUS_TICK, status_timer, NULL);
 

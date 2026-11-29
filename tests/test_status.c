@@ -1047,6 +1047,69 @@ static void test_restart_file(void) {
   CHECK(!sp211_restart_hold_queue(0, false));
 }
 
+/* The queue stopped while the printer cannot be reached, across restarts. */
+static sp211_offline_action offline_step(bool held, sp211_queue_state queue, bool online,
+                                         int offline_reads) {
+  sp211_offline_input in = {.held = held, .queue = queue, .read = true, .online = online,
+                            .offline_reads = offline_reads};
+  return sp211_restart_offline_step(&in);
+}
+
+static void test_offline_queue(void) {
+  /* two failed reads stop an idle queue, one does not */
+  CHECK(offline_step(false, SP211_QUEUE_IDLE, false, 1) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(false, SP211_QUEUE_IDLE, false, 2) == SP211_OFFLINE_STOP);
+  CHECK(offline_step(false, SP211_QUEUE_PROCESSING, false, 2) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(false, SP211_QUEUE_IDLE, true, 0) == SP211_OFFLINE_NONE);
+
+  /* stopped by the application, then a restart with the printer there: the
+   * queue is resumed, whether PAPPL loads it stopped (1.4.13) or idle
+   * (1.3.1) */
+  CHECK(offline_step(true, SP211_QUEUE_STOPPED, true, 0) == SP211_OFFLINE_RESUME);
+  CHECK(offline_step(true, SP211_QUEUE_IDLE, true, 0) == SP211_OFFLINE_RESUME);
+
+  /* a stop made by a person is never lifted */
+  CHECK(offline_step(false, SP211_QUEUE_STOPPED, true, 0) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(false, SP211_QUEUE_STOPPED, false, 1) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(false, SP211_QUEUE_STOPPED, false, 5) == SP211_OFFLINE_NONE);
+
+  /* the printer is not there: no resume; a queue loaded idle is stopped
+   * again at once */
+  CHECK(offline_step(true, SP211_QUEUE_STOPPED, false, 1) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(true, SP211_QUEUE_STOPPED, false, 9) == SP211_OFFLINE_NONE);
+  CHECK(offline_step(true, SP211_QUEUE_IDLE, false, 1) == SP211_OFFLINE_STOP);
+
+  /* nothing is resumed before the printer has been read, or while stopping */
+  sp211_offline_input in = {.held = true, .queue = SP211_QUEUE_STOPPED};
+  CHECK(sp211_restart_offline_step(&in) == SP211_OFFLINE_NONE);
+  in.queue = SP211_QUEUE_IDLE;
+  CHECK(sp211_restart_offline_step(&in) == SP211_OFFLINE_NONE);
+  in.read = in.online = in.stopping = true;
+  CHECK(sp211_restart_offline_step(&in) == SP211_OFFLINE_NONE);
+
+  /* resumed by someone else and processing: a stop made during that job is
+   * theirs */
+  CHECK(offline_step(true, SP211_QUEUE_PROCESSING, false, 2) == SP211_OFFLINE_FORGET);
+  CHECK(offline_step(true, SP211_QUEUE_PROCESSING, true, 0) == SP211_OFFLINE_FORGET);
+}
+
+/* The marker that keeps "stopped by the application" across a restart. */
+static void test_offline_marker(void) {
+  const char *state_file = "build/test_offline.state";
+  char marker[64];
+  sp211_restart_offline_path(state_file, marker, sizeof marker);
+  CHECK(!strcmp(marker, "build/test_offline.state.offline"));
+  remove(marker);
+  CHECK(!sp211_restart_has_marker(marker)); /* a stop by a person leaves none */
+  CHECK(sp211_restart_set_marker(marker, true));
+  CHECK(sp211_restart_has_marker(marker)); /* read back at the next start */
+  CHECK(sp211_restart_set_marker(marker, true));
+  CHECK(sp211_restart_set_marker(marker, false));
+  CHECK(!sp211_restart_has_marker(marker));
+  CHECK(sp211_restart_set_marker(marker, false)); /* already gone */
+  CHECK(!sp211_restart_set_marker("build/no-such-dir/x.offline", true));
+}
+
 typedef struct {
   sp211_track *t;
   time_t now;
@@ -1185,6 +1248,8 @@ int main(void) {
   test_track_stop();
   test_restart_job_line();
   test_restart_file();
+  test_offline_queue();
+  test_offline_marker();
   test_track_stream();
   test_track_message_size();
   test_state_paper();

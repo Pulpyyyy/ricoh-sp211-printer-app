@@ -394,6 +394,43 @@ All of this is implemented, not tested on the printer, nor on a running
 service: it follows the packets captured earlier and the sources of PAPPL
 1.3.1 and 1.4.13.
 
+### Printer that cannot be reached, and restarts
+
+After two reads in a row that cannot reach the printer, the application
+stops the queue: jobs wait in it. It resumes the queue once the printer
+answers again. A file `STATE-FILE.offline` next to the state file says that
+the application stopped the queue, so that this also works after a restart of
+the service or of the machine. For example: the printer is switched off, the
+queue is stopped, the machine restarts, then the printer is switched on; the
+queue is resumed, and so are the jobs waiting in it. While the printer is
+still off after the restart, the queue stays stopped. A queue stopped by a
+version without this file has to be resumed by hand once.
+
+A queue that you stop (web interface or IPP) has no such file, and the
+application does not resume it (except in the case of a
+[service stopped while a job prints](#out-of-paper-and-the-end-of-a-job)).
+What a restart keeps of your stop depends on PAPPL (from the sources of its
+`v1.3.1` and `v1.4.13` tags):
+
+- **PAPPL 1.3.1** (Debian 13, also in the LXC container) does not save the
+  state of the queue: after a restart, a queue that you had stopped is idle
+  again. If the printer cannot be reached then, the application stops it as
+  any idle queue, and resumes it when the printer answers. Stop it again
+  after a restart if needed;
+- **PAPPL 1.4.13** (OpenWrt) saves it, and loads the queue back stopped.
+  Stopping the queue does not by itself make PAPPL save its state, though:
+  if nothing else makes it save before the service ends, your stop is lost.
+
+PAPPL does not tell the application who stopped a queue. So:
+
+- a stop asked for (over IPP) while the application already holds the queue
+  stopped changes nothing: the queue is resumed when the printer answers;
+- a queue that you resume while the printer cannot be reached, with no job
+  to print, is stopped again by the application within seconds.
+
+The decisions are covered by the unit tests; none of this has been tried on a
+running service.
+
 ### MQTT
 
 Set the broker in `/etc/default/sp211-printer-app` (`MQTT_HOST`, and
@@ -452,6 +489,7 @@ Tested on one printer: Ricoh SP 211, firmware V1.06, Debian 13, PAPPL 1.3.1.
 | Toner empty (`toner-empty` at 0 %) | not tested |
 | Firmware version in `printer-firmware-string-version` | verified: V1.06 first; read at start-up |
 | Queue stopped while the printer cannot be reached, resumed when it answers | verified: stopped about 30 s after the printer went off, resumed when it answered again |
+| The same queue resumed after a restart of the service (see [Printer that cannot be reached, and restarts](#printer-that-cannot-be-reached-and-restarts)) | implemented, not tested on a running service |
 | Page counter as `printer-impressions-completed` | verified |
 | MQTT: device, jobs, counters | verified: device and entities in Home Assistant, last job, page counter, misfeeds |
 | MQTT: test and maintenance pages | verified: both printed on request, printer on; waiting for a printer that is off, and switching it on: implemented, not tested on the printer yet |
