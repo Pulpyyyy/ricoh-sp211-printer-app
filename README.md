@@ -236,8 +236,9 @@ resolution of the raster it receives:
 | 1200×1200 dpi | 1200×600 dpi, two lines in one (the darker of the two at each dot) |
 
 Other resolutions are refused. The 600 or 1200 dots across are set for the
-whole job by its first page: a later page with the other value stops the job. CUPS clients send their draft quality at 600×300 dpi, which earlier
-versions refused.
+whole job by its first page: a later page with the other value stops the job.
+CUPS clients send their draft quality at 600×300 dpi, which earlier versions
+refused.
 
 The application only offers 600×600 dpi to clients, so they all send 600×600
 (or 600×300 for a CUPS draft), and `print-quality=high` still prints at 600
@@ -245,10 +246,13 @@ dpi. Offering 1200×600 as well does not work with PAPPL 1.3.1 (Debian 13) and
 1.4.13 (OpenWrt) as they are:
 
 - with two resolutions, PAPPL gives the second one to the normal quality as
-  well as to the high one, and so do CUPS clients: every job would be printed
-  at 1200×600;
+  well as to the high one when it picks the resolution itself (a JPEG or PNG
+  document it renders, sent without `printer-resolution`): those jobs would
+  be printed at 1200×600 in normal quality too;
 - PAPPL builds the AirPrint resolutions (`urf-supported`) from the dots across
-  only: it would announce 600 and 1200 dpi, which AirPrint takes as 1200×1200;
+  only: it would announce 600 and 1200 dpi, which AirPrint takes as 1200×1200.
+  CUPS clients follow `urf-supported` too: they would keep 600×600 for the
+  normal quality but send 1200×1200 for the high one, never 1200×600;
 - PAPPL scales the JPEG and PNG images it prints itself without the ratio of
   the two resolutions: at 1200×600 they would come out half as wide or twice
   as tall.

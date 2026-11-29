@@ -647,11 +647,13 @@ static bool driver_cb(pappl_system_t *system, const char *driver_name, const cha
   /* The pages are printed at 600x600 or 1200x600 dpi, whatever the raster
    * received (sp211_raster_layout_for()), but only 600x600 is offered. With
    * PAPPL 1.3.1 and 1.4.13, adding 1200x600 here would:
-   *   - give it to print-quality=normal too: PAPPL takes entry num/2 for
-   *     normal, the last one for high (papplJobCreatePrintOptions()), and
-   *     CUPS clients do the same with pwg-raster-document-resolution-supported;
+   *   - give it to print-quality=normal too when PAPPL picks the resolution
+   *     itself (documents it renders, sent without printer-resolution): it
+   *     takes entry num/2 for normal, the last one for high
+   *     (papplJobCreatePrintOptions());
    *   - announce RS600-1200 in urf-supported, made from the x values only,
-   *     so that AirPrint clients would send 1200x1200;
+   *     so that AirPrint clients would send 1200x1200, and CUPS clients too
+   *     for high quality (they read urf-supported first, see ppd-cache.c);
    *   - distort the JPEG and PNG images that PAPPL renders itself: their
    *     fit and fill scaling ignores the ratio of the two resolutions.
    * See "Resolution" in README.md. */

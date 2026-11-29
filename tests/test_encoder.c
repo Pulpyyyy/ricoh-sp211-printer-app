@@ -206,8 +206,7 @@ int main(int argc, char *argv[]) {
         }
         pages[n].draw(&c);
 
-        /* toner save at 600 dpi only: print-quality=high, which would
-         * choose 1200x600, prints without it */
+        /* toner save is tested at 600 dpi only */
         for (int save = 0; save <= !hires; save++) {
           char name[32];
           snprintf(name, sizeof name, "%s%s%s", pages[n].name, save ? "-save" : "",
