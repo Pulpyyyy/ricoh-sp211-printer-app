@@ -299,14 +299,57 @@ Other ends of a job:
 
 - canceled while the printer holds it: the application stops waiting at
   once, but the printer keeps the job until its Start key is pressed or it
-  is switched off (the application sends no cancel command to the printer);
+  is switched off (the application sends no cancel command to the printer).
+  `media-empty` (and the "Problem" sensor over MQTT) then stays as the
+  printer last reported it, even once paper is loaded, until the next job
+  or until the printer cannot be reached;
 - the printer switched off or unplugged while it holds the job: the job is
-  "aborted", since the printer has lost it;
-- no status packet for 30 s: the job is "completed" once its data is sent,
-  as in the versions before this one.
+  "aborted", since the printer has lost it. The next job waiting is sent
+  once the printer is switched on again: the application finds the printer
+  again at the start of each job, and the job says "Waiting for the printer
+  to be switched on." meanwhile;
+- no status packet for 30 s while no packet has said that the printer holds
+  the job (or no status endpoint at all): the job is "completed" once its
+  data is sent, as in the versions before this one. Once a packet has said
+  that the printer holds the job, silence does not end it: the job goes on
+  waiting (a warning in the log), until a packet says the printer has
+  released it, the printer goes away, the job is canceled, or the service
+  stops.
+
+The service stopped (`systemctl stop` or `restart`, an upgrade of the
+package, `/etc/init.d/sp211-printer-app stop`) while a job is followed:
+
+- the job is "aborted" within about two seconds, with the message "The
+  service stopped before the printer had finished the job; the printer may
+  still print it.". It is not printed again after the restart: the printer
+  still holds it, and prints it once paper is loaded and Start pressed;
+- jobs waiting behind it are not sent during the stop: the application
+  stops the queue, and resumes it at the next start (a file
+  `STATE-FILE.resume` next to the state file marks it), so that they are
+  printed after the restart. PAPPL then waits up to 60 s before it ends, as
+  it does for any job left in the queue; a service manager that kills it
+  sooner leaves the jobs as PAPPL last saved them;
+- a job whose data is being sent when the service stops is sent to the end
+  first (half a job would be left in the printer), then aborted in the same
+  way.
+
+The process killed, or the power cut, while a job is processing: PAPPL may
+have saved it as processing, which it would load back as a job that never
+ends. At the next start, such a job is marked "aborted" (a warning in the
+log): it is not printed again, since the printer may already have printed
+it. Check the printer and print it again if needed. After a restart, the
+application does not know that the printer may still hold a job: auto power
+off (MQTT) counts again from the restart.
 
 While the printer has no room left for a job's data, sending waits, and the
-state is read again once it takes data again.
+status is only read between pages: a printer that runs out of paper while
+it is still taking a long job may hold the sending before it reports the
+empty tray, and `media-empty` then only appears once it takes data again,
+or after the last byte. Not tested on the printer.
+
+All of this is implemented, not tested on the printer, nor on a running
+service: it follows the packets captured earlier and the sources of PAPPL
+1.3.1 and 1.4.13.
 
 ### MQTT
 

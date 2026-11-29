@@ -79,8 +79,13 @@ query, no `GDIC CANCEL` or `CONTINUE`, no `@SDC_SET`. From each packet
 | `0x10` while `0x22` = 1 | pages printed, in the job message and over MQTT |
 | `0x22` back to 0 after it was 1 | the printer has released the job: completed |
 | `0x22` never 1, packets saying 0 for 20 s after the last byte | a short job printed between two packets: completed |
-| no packet for 30 s, or no read endpoint | no status: completed once sent, as before |
+| no packet for 30 s while the last packet did not say `0x22` = 1 (or none came), or no read endpoint | no status: completed once sent, as before |
+| no packet for 30 s after a packet with `0x22` = 1 | still waiting (a warning in the log): never completed on silence alone |
 | reads fail (device gone) while `0x22` = 1 | the printer was switched off: aborted |
+| the service stops (SIGTERM, SIGINT, Shutdown-System) before the printer releases the job | aborted, "the printer may still print it"; not printed again after the restart |
+
+Times are counted on `CLOCK_MONOTONIC`, so that a clock set by NTP during a
+job does not end it.
 
 The value at `0x10` is not used from a packet where `0x22` is 0: it is not
 known whether the printer resets it when it releases a job. Not tested on

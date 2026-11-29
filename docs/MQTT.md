@@ -244,10 +244,10 @@ state.
 | `pages_total` | number or null | the printer's own lifetime page counter. |
 | `misfeeds` | number or null | the printer's paper misfeed counter, read at start-up and after each job. |
 | `paper` | string | tray 1: `ok`, `empty`, or `unknown`. Read from the printer during jobs only (the printer reports an empty tray once a job tries to feed a sheet, or the tray is pulled out during a job); after a job, the last state reported; `unknown` until the first job and while the printer cannot be reached. Not tested on the printer yet. |
-| `held` | boolean | the printer holds a job it has not finished: printing it, or waiting for paper or its Start key. Auto power off waits while it is true. Not tested on the printer yet. |
+| `held` | boolean | the printer holds a job it has not finished: printing it, or waiting for paper or its Start key. Auto power off waits while it is true. Known only for the job the application follows: false once that job is canceled, and after a restart of the service, even if the printer still holds the job. Not tested on the printer yet. |
 | `toner_save` | `ON` or `OFF` | the printer's toner save setting, `OFF` unless turned on, here or in the web interface. It is what a job of `normal` quality gets, not what the job printing uses: see [Toner save](../README.md#toner-save). |
 | `job` | object or null | the job printing, or the oldest one waiting: `id`, `name` (document name), `state` (`pending`, `pending_held`, `processing`, `processing_stopped`), `pages` (pages sent to the printer so far), `printed` (pages the printer reports finished, null until it reports; see [Out of paper](../README.md#out-of-paper-and-the-end-of-a-job)). A job stays `processing` until the printer has released it. null when there is none. |
-| `last_job` | object or null | the last finished job: `id`, `name`, `state` (`completed`, `canceled`, `aborted`: `aborted` too when the printer was switched off while it held the job), `pages` (sent to the printer), `time` (when it finished, ISO 8601 in UTC). Taken from the application's own job history, not from the printer. |
+| `last_job` | object or null | the last finished job: `id`, `name`, `state` (`completed`, `canceled`, `aborted`: `aborted` too when the printer was switched off while it held the job, and when the service stopped before the printer had released it), `pages` (sent to the printer), `time` (when it finished, ISO 8601 in UTC). Taken from the application's own job history, not from the printer. |
 | `power` | `ON` or `OFF` | the power the printer has or should have; see [Power](#power). |
 | `linked` | boolean | a plug follows `power`: true once a `BASE/set/power` command was received since the application started. |
 | `auto_on`, `auto_off` | `ON` or `OFF` | the power settings. |
@@ -312,7 +312,11 @@ for it, however long it takes: the printer forgets a job it holds when it
 loses power. The delay starts once the printer has finished the job. A job
 canceled while the printer holds it is no longer waited for: the printer
 keeps it until its Start key is pressed or it is switched off, and auto
-power off counts again. Implemented, not tested on the printer yet; see
+power off counts again. The same after a stop of the service while the
+printer holds a job: the job is aborted, and after the restart the
+application no longer knows that the printer holds it, so auto power off
+counts from the restart; load paper and press Start before the delay ends,
+or turn `auto_off` off meanwhile. Implemented, not tested on the printer yet; see
 [Out of paper and the end of a job](../README.md#out-of-paper-and-the-end-of-a-job).
 
 In Home Assistant, the blueprint below does the three steps.
