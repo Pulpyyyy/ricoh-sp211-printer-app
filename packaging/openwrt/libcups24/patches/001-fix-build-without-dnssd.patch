@@ -12,8 +12,6 @@ Signed-off-by: Rui Chen <rui@chenrui.dev>
  cups/dest.c | 2 ++
  1 file changed, 2 insertions(+)
 
-diff --git a/cups/dest.c b/cups/dest.c
-index dac26f119e..676470e70c 100644
 --- a/cups/dest.c
 +++ b/cups/dest.c
 @@ -125,6 +125,8 @@ typedef struct _cups_getdata_s
