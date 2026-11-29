@@ -621,7 +621,8 @@ static void test_raster_layout(void) {
   /* the printer's own resolutions */
   CHECK(layout_is(600, 600, 0, 100, 100, 1, 1));
   CHECK(layout_is(1200, 600, 1, 200, 100, 1, 1));
-  /* draft from a CUPS client (RS600 in urf-supported): lines printed twice */
+  /* 600x300, the PWG raster form of a CUPS client's draft (RS600-1200 in
+   * urf-supported): lines printed twice */
   CHECK(layout_is(600, 300, 0, 100, 50, 2, 1));
   /* 1200 dpi square: two lines make one */
   CHECK(layout_is(1200, 1200, 1, 200, 200, 1, 2));
@@ -633,6 +634,30 @@ static void test_raster_layout(void) {
   CHECK(!sp211_raster_layout_for(2400, 600, &l));
   CHECK(!sp211_raster_layout_for(600, 400, &l));
   CHECK(!sp211_raster_layout_for(0, 0, &l));
+  /* exactly 600 or 1200 across with 300, 600 or 1200 lines: six in all */
+  static const unsigned values[] = {0, 150, 300, 400, 600, 1200, 2400};
+  int accepted = 0;
+  for (size_t x = 0; x < sizeof values / sizeof *values; x++)
+    for (size_t y = 0; y < sizeof values / sizeof *values; y++)
+      accepted += sp211_raster_layout_for(values[x], values[y], &l);
+  CHECK(accepted == 6);
+}
+
+/* The list announced to clients. PAPPL takes entry 0 for draft, entry
+ * count / 2 for normal and the last one for high. */
+static void test_announced_resolutions(void) {
+  CHECK(SP211_NUM_RESOLUTIONS == 3);
+  CHECK(sp211_resolutions[0] == 600);                         /* draft */
+  CHECK(sp211_resolutions[SP211_NUM_RESOLUTIONS / 2] == 600); /* normal */
+  CHECK(sp211_resolutions[SP211_NUM_RESOLUTIONS - 1] == 1200); /* high */
+  /* what each one prints: 600x600, and 1200x1200 as 1200x600 */
+  CHECK(layout_is(600, 600, 0, 100, 100, 1, 1));
+  CHECK(layout_is(1200, 1200, 1, 200, 200, 1, 2));
+  for (int i = 0; i < SP211_NUM_RESOLUTIONS; i++) {
+    sp211_raster_layout l;
+    unsigned dpi = (unsigned)sp211_resolutions[i];
+    CHECK(sp211_raster_layout_for(dpi, dpi, &l));
+  }
 }
 
 /* ---- following a job on the printer (sp211_track.h) --------------------- */
@@ -1135,6 +1160,7 @@ int main(void) {
   test_mqtt_settings_path();
   test_toner_save();
   test_raster_layout();
+  test_announced_resolutions();
   test_track_decode();
   test_track_normal();
   test_track_paper_out();

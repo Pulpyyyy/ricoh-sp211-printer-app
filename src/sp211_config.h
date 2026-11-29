@@ -74,6 +74,14 @@ typedef struct {
  * for any other. */
 int sp211_raster_layout_for(unsigned xres, unsigned yres, sp211_raster_layout *l);
 
+/* The resolutions announced to clients, in dots per inch, the same across and
+ * down: 600, 600 and 1200. The 600 is there twice on purpose. When PAPPL picks
+ * the resolution of a job itself, it takes the first entry for
+ * print-quality=draft, entry number count / 2 for normal and the last one for
+ * high. 1200x1200 is printed at 1200x600 (sp211_raster_layout_for()). */
+#define SP211_NUM_RESOLUTIONS 3
+extern const int sp211_resolutions[SP211_NUM_RESOLUTIONS];
+
 /* The file that keeps the power settings changed over MQTT (auto on, auto off,
  * delay): sp211-mqtt.conf in the directory of the state file when the
  * "state-file" option is given, so that it lasts as long as that file does
