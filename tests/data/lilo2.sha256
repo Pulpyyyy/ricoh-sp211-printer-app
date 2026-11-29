@@ -4,6 +4,8 @@ b6893b5b7f44b8769678ca3ae1671f3d175f8f2e2469f9c076b007efa4664454  a4-heavy.prn
 97df3a6de8323411cbc546079f9d3219a361b0e2a13a573ee18bd132669852e1  a4-text-save.prn
 7f946d663f36404eca6fe91567951f55ec85d93c78544cc2460954d783edde20  a4-gray-save.prn
 4bcf32b6ea80328823ce880a4bd109d534f50a53d416e0ea28347c272b0dcf1a  a4-heavy-save.prn
+# TODO: replace the six "pending" *-1200 lines with the SHA-256 that a build
+# prints (tests/data/README.md, "Pending references") before this reaches main.
 pending  a4-text-1200.prn
 pending  a4-gray-1200.prn
 pending  a4-heavy-1200.prn

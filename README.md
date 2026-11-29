@@ -237,34 +237,67 @@ resolution of the raster it receives:
 | 600×300 dpi | 600×600 dpi, each line twice |
 | 1200×1200 dpi | 1200×600 dpi, two lines in one (the darker of the two at each dot) |
 
-Other resolutions are refused. The 600 or 1200 dots across are set for the
-whole job by its first page: a later page with the other value stops the job.
-CUPS clients send their draft quality at 600×300 dpi, which earlier versions
-refused.
+The raster must have 600 or 1200 dots across, with 300, 600 or 1200 lines per
+inch; anything else is refused. The table shows the usual cases: 600×1200 is
+also accepted (printed at 600×600, two lines in one), and so is 1200×300
+(printed at 1200×600, each line twice). The 600 or 1200 dots across are set
+for the whole job by its first page: a later page with the other value stops
+the job.
 
-The application only offers 600×600 dpi to clients, so they all send 600×600
-(or 600×300 for a CUPS draft), and `print-quality=high` still prints at 600
-dpi. Offering 1200×600 as well does not work with PAPPL 1.3.1 (Debian 13) and
-1.4.13 (OpenWrt) as they are:
+Clients are offered 600×600 dpi and 1200×1200 dpi, as one value for each
+print quality (`printer-resolution-supported` and
+`pwg-raster-document-resolution-supported` hold 600, 600 and 1200, with 600
+there twice on purpose):
 
-- with two resolutions, PAPPL gives the second one to the normal quality as
-  well as to the high one when it picks the resolution itself (a JPEG or PNG
-  document it renders, sent without `printer-resolution`): those jobs would
-  be printed at 1200×600 in normal quality too;
-- PAPPL builds the AirPrint resolutions (`urf-supported`) from the dots across
-  only: it would announce 600 and 1200 dpi, which AirPrint takes as 1200×1200.
-  CUPS clients follow `urf-supported` too: they would keep 600×600 for the
-  normal quality but send 1200×1200 for the high one, never 1200×600;
-- PAPPL scales the JPEG and PNG images it prints itself without the ratio of
-  the two resolutions: at 1200×600 they would come out half as wide or twice
-  as tall.
+| `print-quality` | Offered | CUPS clients send | Printed, for a CUPS client |
+|---|---|---|---|
+| `draft` | 600×600 dpi | rendered at 600×300 dpi, received as 600×600 dpi in Apple raster (see below) | 600×600 dpi, each line twice |
+| `normal` | 600×600 dpi | 600×600 dpi | 600×600 dpi |
+| `high` | 1200×1200 dpi | 1200×1200 dpi | 1200×600 dpi |
 
-A page at 1200×600 dpi has twice as many dots to halftone and compress:
-printing takes about twice the processor time per page. Memory grows by about
-0.3 MB while a page prints (the band being compressed, the compressor's
-buffers and the line buffers; estimated, not measured). The raster from the
-client is read line by line and not stored, so this does not depend on the
-number of pages, and is small for a router with 128 MB.
+- When PAPPL picks the resolution itself (a JPEG or PNG document it renders,
+  sent without `printer-resolution`), it takes the "Offered" column: with
+  PAPPL 1.3.1 (Debian 13) and 1.4.13 (OpenWrt), the first value of the list
+  for draft, the middle one for normal and the last one for high. With only
+  600 and 1200 in the list, normal quality would get 1200 too.
+- PAPPL builds the AirPrint resolutions (`urf-supported`) from the last two
+  values of the list, so it announces `RS600-1200`: 600 and 1200 dpi, the
+  same across and down.
+- CUPS clients read `urf-supported` before the other two attributes
+  (`ppd-cache.c` of CUPS 2.4). From `RS600-1200` they take 600 as the low
+  resolution and 1200 as the high one, which gives the "CUPS clients send"
+  column. Rendering draft at 600×300 is their own choice, made from the low
+  value.
+- That draft page does not always arrive at 600×300. The printer offers
+  Apple raster (`image/urf`), which CUPS 2.4 then picks over PWG raster
+  (`image/pwg-raster`). Apple raster holds a single resolution, so CUPS
+  writes each line twice (`raster-stream.c`) and the application receives,
+  and logs, 600×600 dpi. As PWG raster the page would arrive at 600×300 dpi,
+  and the application would double the lines itself. Both print the same.
+  This comes from reading the CUPS 2.4 sources; it has not been checked
+  with a client.
+- What AirPrint devices, Windows and other clients send for each quality with
+  this list has not been checked. The tests with Windows listed under
+  [Status](#status) were made when only 600×600 dpi was offered.
+- The "Printing Defaults" page of the web interface lists 600 dpi twice, and
+  1200 dpi. PAPPL does not use the resolution chosen there to pick the
+  resolution of a job: the quality decides it.
+
+1200×600 dpi itself is not offered, although the printer prints it: PAPPL
+builds `urf-supported` from the dots across only, and it scales the JPEG and
+PNG images it renders without the ratio of the two resolutions, so at
+1200×600 they would come out half as wide or twice as tall. A client that
+sends 1200×600 anyway has it printed as it is.
+
+A high quality job costs more than a normal one. A page at 1200×600 dpi has
+twice as many dots to halftone and compress, so encoding it takes about twice
+the processor time. A 1200×1200 dpi raster also has four times as many pixels
+as a 600×600 one to render or receive, and the document that holds it may be
+larger in the spool, which is in RAM on OpenWrt (not measured). In the
+application itself, memory grows by about 0.3 MB while a page prints (the
+band being compressed, the compressor's buffers and the line buffers;
+estimated, not measured). The application reads the raster line by line and
+does not keep it, so this does not depend on the number of pages.
 
 ### Out of paper and the end of a job
 
@@ -425,8 +458,9 @@ Tested on one printer: Ricoh SP 211, firmware V1.06, Debian 13, PAPPL 1.3.1.
 | MQTT: auto power on and off through the blueprint | verified: auto power off after the delay; a job sent from Windows with the printer off switched it on and printed, 20 s after it was sent |
 | Toner save: printer setting (web interface, MQTT, Home Assistant) and `print-quality=draft` | implemented, not tested on paper |
 | Out of paper (`media-empty`, `media-needed`), pages printed, job completed only once the printer has released it (see [Out of paper and the end of a job](#out-of-paper-and-the-end-of-a-job)) | implemented, not tested on the printer |
-| 1200×600 dpi: a page received at 1200×600 dpi is printed in the printer's 1200×600 mode | implemented, not tested on paper; not offered to clients yet, so `print-quality=high` still prints at 600 dpi (see [Resolution](#resolution)) |
-| Pages received at 600×300 dpi (the draft quality of CUPS clients) and 1200×1200 dpi | implemented, not tested on paper |
+| 1200×600 dpi: a page received at 1200×600 or 1200×1200 dpi is printed in the printer's 1200×600 mode | implemented, not tested on paper |
+| 1200×1200 dpi offered to clients for `print-quality=high`, 600×600 dpi for draft and normal (see [Resolution](#resolution)) | implemented, not tested with clients or on paper |
+| Pages received at 600×300 dpi (for example a CUPS draft sent as PWG raster) | implemented, not tested on paper |
 | Manual duplex | not supported yet |
 | Cover open, jams in progress | not available: the printer does not transmit them |
 | OpenWrt 25.12 and 24.10 packages | not tested yet: neither built nor tried on a router |

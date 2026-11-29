@@ -35,10 +35,13 @@ A line of `lilo2.sha256` may hold `pending` in place of the SHA-256:
 pending  a4-text-1200.prn
 ```
 
-It is for a new test page whose reference cannot be written where the page is
-added (no C compiler there). `make test` makes all the other checks on that
-page, then prints a warning and the line that the build gives, and does not
-fail for it. Every other line is compared as usual, and a page with no line at
+A line that starts with `#` is a comment (`make references` does not keep
+comments).
+
+`pending` is for a new test page whose reference cannot be written where the
+page is added (no C compiler there). `make test` makes all the other checks on
+that page, then prints a warning and the line that the build gives, and does
+not fail for it. Every other line is compared as usual, and a page with no line at
 all fails.
 
 The 1200x600 dpi pages (`*-1200`) are pending. To write their references, take

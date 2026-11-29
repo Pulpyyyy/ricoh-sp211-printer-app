@@ -47,6 +47,8 @@ int sp211_toner_save(int print_quality, const char *job_value, int printer_defau
   return v < 0 ? printer_default != 0 : v;
 }
 
+const int sp211_resolutions[SP211_NUM_RESOLUTIONS] = {600, 600, 1200};
+
 int sp211_raster_layout_for(unsigned xres, unsigned yres, sp211_raster_layout *l) {
   if ((xres != 600 && xres != 1200) || (yres != 300 && yres != 600 && yres != 1200)) return 0;
   l->hires = xres == 1200;
