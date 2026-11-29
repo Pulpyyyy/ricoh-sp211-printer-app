@@ -36,6 +36,29 @@
  *     PAPPL save its state (system.c): the file holds the state of the queue
  *     at the last save made for another reason.
  *
+ * A job may start just as the application stops the queue. papplPrinterPause()
+ * then only makes the queue stop when that job ends (it sets is_stopped while
+ * printer->processing_job is set): the stop is "pending". Meanwhile the
+ * application keeps holding the queue and does nothing to it:
+ * papplPrinterResume() would set the state to idle for the rest of the job
+ * (printer-accessors.c, both tags), and the printer would be read while it
+ * prints. The queue's state alone does not tell a pending stop (job-process.c
+ * and job.c, both tags):
+ *   - processing: the job has opened the device;
+ *   - stopped: start_job() could not open it, and tries again every 5 s with
+ *     the job processing; the queue is processing once it succeeds;
+ *   - idle: with 1.4.13, _papplPrinterCheckJobsNoLock() sets processing_job
+ *     before the job's thread starts, with the job still pending.
+ * So the jobs are looked at too. start_job() marks the job processing before
+ * anything else, also before it marks the queue stopped: reading the queue's
+ * state first, then the jobs', misses neither case. Not covered: with
+ * 1.4.13, a job canceled between processing_job and the start of its thread
+ * leaves the active jobs although its thread has yet to run. On the locks:
+ * papplPrinterIterateActiveJobs() takes the printer's read lock, and
+ * papplJobGetState() the job's with 1.4.13 (none with 1.3.1), in the order
+ * of start_job(), finish_job() and papplJobCancel(); it waits while
+ * start_job() opens the device, as papplPrinterPause() does.
+ *
  * No PAPPL: tested in tests/test_status.c.
  */
 #ifndef SP211_RESTART_H
@@ -81,9 +104,28 @@ typedef enum {
   SP211_QUEUE_STOPPED
 } sp211_queue_state;
 
+/* A stop of the application that takes effect when a job ends. */
+typedef struct {
+  bool on;
+  int job; /* the ID of the job it waits for; 0: not seen processing yet */
+} sp211_pending_stop;
+
+/* Follows a pending stop, with the queue's state read before the jobs':
+ * processing_job is the ID of the active job that is processing (0: none),
+ * job_waiting says that a job is pending. Clears stop->on once the queue is
+ * stopped with no job processing, or idle with no job processing or pending
+ * (someone resumed the queue, and nothing is left to print). Returns true,
+ * and clears it too, when another job than the one waited for is processing:
+ * a pending stop lets none start, so someone resumed the queue. */
+bool sp211_restart_follow_stop(sp211_pending_stop *stop, sp211_queue_state queue,
+                               int processing_job, bool job_waiting);
+
 typedef struct {
   bool held;               /* the application stopped the queue (the marker) */
+  bool stop_pending;       /* sp211_pending_stop.on */
+  bool lifted;             /* sp211_restart_follow_stop() returned true */
   sp211_queue_state queue;
+  bool job_processing;     /* an active job is processing */
   bool read;               /* the printer has been read since the start */
   bool online;             /* the last read reached it */
   int offline_reads;       /* consecutive reads that did not */
@@ -102,9 +144,11 @@ typedef enum {
  * by someone else stays. An idle queue is stopped after two failed reads; a
  * held one that is idle (PAPPL 1.3.1 loads it back so) as soon as the last
  * read failed. A held queue is resumed once the printer answers, also when it
- * is idle: PAPPL 1.3.1 starts none of the jobs waiting by itself. A held
- * queue that is processing was resumed by someone else: it is forgotten, so
- * that a stop made during that job stays. */
+ * is idle: PAPPL 1.3.1 starts none of the jobs waiting by itself. Nothing is
+ * done while the application's own stop is pending. Otherwise, a held queue
+ * that is processing, or has a job processing, was resumed by someone else:
+ * it is forgotten, so that a stop made during that job stays; so is a pending
+ * stop that was lifted. */
 sp211_offline_action sp211_restart_offline_step(const sp211_offline_input *in);
 
 #endif

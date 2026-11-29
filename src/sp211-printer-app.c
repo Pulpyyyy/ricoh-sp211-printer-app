@@ -461,6 +461,9 @@ static int offline_reads;        /* consecutive reads that found no printer, who
  * STATE-FILE.offline (src/sp211_restart.h). Read back by system_cb(), then
  * used by status_timer() only. */
 static bool stopped_offline;
+/* that stop, while it waits for a job to end; status_timer() only, and not
+ * kept across a restart, after which no job is processing */
+static sp211_pending_stop pending_stop;
 
 static char state_file[1024]; /* PAPPL's state file, set by system_cb() */
 
@@ -928,6 +931,31 @@ static sp211_queue_state queue_state(pappl_printer_t *printer) {
   return s == IPP_PSTATE_STOPPED ? SP211_QUEUE_STOPPED : SP211_QUEUE_IDLE;
 }
 
+typedef struct {
+  int processing; /* the ID of the job processing, 0 if none */
+  bool waiting;   /* a job is pending */
+} queue_jobs_t;
+
+static void look_at_job(pappl_job_t *job, void *data) {
+  queue_jobs_t *jobs = data;
+  ipp_jstate_t s = papplJobGetState(job);
+  if (s == IPP_JSTATE_PROCESSING)
+    jobs->processing = papplJobGetID(job);
+  else if (s == IPP_JSTATE_PENDING)
+    jobs->waiting = true;
+}
+
+/* Reads the queue, then its jobs (the order matters: src/sp211_restart.h),
+ * and follows a pending stop with them. */
+static void look_at_queue(pappl_printer_t *printer, sp211_offline_input *in) {
+  in->queue = queue_state(printer);
+  queue_jobs_t jobs = {0, false};
+  papplPrinterIterateActiveJobs(printer, look_at_job, &jobs, 1, 0);
+  in->job_processing = jobs.processing != 0;
+  in->lifted = sp211_restart_follow_stop(&pending_stop, in->queue, jobs.processing, jobs.waiting);
+  in->stop_pending = pending_stop.on;
+}
+
 /* Stops the queue of a printer that cannot be reached, and resumes the queue
  * so stopped once it answers (sp211_restart_offline_step()). */
 static void follow_reachability(pappl_printer_t *printer, bool stopping) {
@@ -937,19 +965,21 @@ static void follow_reachability(pappl_printer_t *printer, bool stopping) {
   in.online = app_status.online;
   in.offline_reads = offline_reads;
   pthread_mutex_unlock(&status_lock);
-  in.queue = queue_state(printer);
+  look_at_queue(printer, &in);
 
   switch (sp211_restart_offline_step(&in)) {
     case SP211_OFFLINE_STOP:
       papplLogPrinter(printer, PAPPL_LOGLEVEL_INFO, "Printer not reachable, stopping the queue.");
       set_stopped_offline(printer, true); /* first: the process may end here */
       papplPrinterPause(printer);
-      if (queue_state(printer) == SP211_QUEUE_PROCESSING) {
-        /* a job started just now, and PAPPL would stop the queue when it
-         * ends: take that back; a later tick stops it if it still has to */
-        papplPrinterResume(printer);
-        set_stopped_offline(printer, false);
-      }
+      /* a job may have started just now: PAPPL then stops the queue when it
+       * ends. The queue stays ours, and is left alone until then: resuming it
+       * now would show it idle while it prints (src/sp211_restart.h) */
+      pending_stop = (sp211_pending_stop){.on = true};
+      look_at_queue(printer, &in);
+      if (pending_stop.on)
+        papplLogPrinter(printer, PAPPL_LOGLEVEL_INFO,
+                        "A job has just started: the queue stops when it ends.");
       break;
     case SP211_OFFLINE_RESUME:
       papplLogPrinter(printer, PAPPL_LOGLEVEL_INFO, "Printer reachable again, resuming the queue.");

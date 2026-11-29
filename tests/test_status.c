@@ -1093,6 +1093,71 @@ static void test_offline_queue(void) {
   CHECK(offline_step(true, SP211_QUEUE_PROCESSING, true, 0) == SP211_OFFLINE_FORGET);
 }
 
+/* One tick on a held queue, with its pending stop. */
+static sp211_offline_action pending_tick(sp211_pending_stop *stop, sp211_queue_state queue,
+                                         int processing_job, bool job_waiting, bool online) {
+  sp211_offline_input in = {.held = true, .queue = queue, .job_processing = processing_job != 0,
+                            .read = true, .online = online, .offline_reads = online ? 0 : 2};
+  in.lifted = sp211_restart_follow_stop(stop, queue, processing_job, job_waiting);
+  in.stop_pending = stop->on;
+  return sp211_restart_offline_step(&in);
+}
+
+/* A job that starts as the application stops the queue: the stop is pending. */
+static void test_pending_stop(void) {
+  /* no job: the stop takes effect at once, whatever waits */
+  sp211_pending_stop stop = {.on = true};
+  CHECK(!sp211_restart_follow_stop(&stop, SP211_QUEUE_STOPPED, 0, true));
+  CHECK(!stop.on);
+
+  /* the job prints: the queue stays held and is left alone; once it has ended
+   * and the queue is stopped, it is resumed when the printer answers */
+  stop = (sp211_pending_stop){.on = true};
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 7, false, false) == SP211_OFFLINE_NONE);
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 7, false, true) == SP211_OFFLINE_NONE);
+  CHECK(stop.on && stop.job == 7);
+  /* the job's filter has failed, PAPPL has yet to end the job */
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 0, false, true) == SP211_OFFLINE_NONE);
+  CHECK(stop.on);
+  CHECK(pending_tick(&stop, SP211_QUEUE_STOPPED, 0, false, true) == SP211_OFFLINE_RESUME);
+  CHECK(!stop.on);
+
+  /* the device cannot be opened: the queue shows stopped with the job
+   * processing, which ends nothing; nor does the open that succeeds */
+  stop = (sp211_pending_stop){.on = true};
+  CHECK(pending_tick(&stop, SP211_QUEUE_STOPPED, 7, false, true) == SP211_OFFLINE_NONE);
+  CHECK(stop.on);
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 7, false, true) == SP211_OFFLINE_NONE);
+  CHECK(pending_tick(&stop, SP211_QUEUE_STOPPED, 0, false, false) == SP211_OFFLINE_NONE);
+  CHECK(!stop.on);
+  CHECK(pending_tick(&stop, SP211_QUEUE_STOPPED, 0, true, true) == SP211_OFFLINE_RESUME);
+
+  /* PAPPL 1.4.13, before the job's thread has started: idle, job pending */
+  stop = (sp211_pending_stop){.on = true};
+  CHECK(pending_tick(&stop, SP211_QUEUE_IDLE, 0, true, false) == SP211_OFFLINE_NONE);
+  CHECK(pending_tick(&stop, SP211_QUEUE_IDLE, 0, true, true) == SP211_OFFLINE_NONE);
+  CHECK(stop.on && !stop.job);
+
+  /* resumed by someone else during the job, then another job starts: the
+   * queue is forgotten, so that their next stop stays */
+  stop = (sp211_pending_stop){.on = true, .job = 7};
+  CHECK(pending_tick(&stop, SP211_QUEUE_IDLE, 7, true, false) == SP211_OFFLINE_NONE);
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 8, false, false) == SP211_OFFLINE_FORGET);
+  CHECK(!stop.on);
+
+  /* resumed by someone else, nothing left to print: any idle queue again */
+  stop = (sp211_pending_stop){.on = true, .job = 7};
+  CHECK(pending_tick(&stop, SP211_QUEUE_IDLE, 0, false, false) == SP211_OFFLINE_STOP);
+  CHECK(!stop.on);
+
+  /* with no pending stop, a job processing means that someone else resumed the
+   * queue, whatever its state shows: nothing is resumed during a job */
+  stop = (sp211_pending_stop){.on = false};
+  CHECK(pending_tick(&stop, SP211_QUEUE_PROCESSING, 7, false, true) == SP211_OFFLINE_FORGET);
+  CHECK(pending_tick(&stop, SP211_QUEUE_STOPPED, 7, false, true) == SP211_OFFLINE_FORGET);
+  CHECK(pending_tick(&stop, SP211_QUEUE_IDLE, 7, false, false) == SP211_OFFLINE_FORGET);
+}
+
 /* The marker that keeps "stopped by the application" across a restart. */
 static void test_offline_marker(void) {
   const char *state_file = "build/test_offline.state";
@@ -1249,6 +1314,7 @@ int main(void) {
   test_restart_job_line();
   test_restart_file();
   test_offline_queue();
+  test_pending_stop();
   test_offline_marker();
   test_track_stream();
   test_track_message_size();

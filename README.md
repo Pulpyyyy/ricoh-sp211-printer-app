@@ -403,8 +403,16 @@ the application stopped the queue, so that this also works after a restart of
 the service or of the machine. For example: the printer is switched off, the
 queue is stopped, the machine restarts, then the printer is switched on; the
 queue is resumed, and so are the jobs waiting in it. While the printer is
-still off after the restart, the queue stays stopped. A queue stopped by a
-version without this file has to be resumed by hand once.
+still off after the restart, the queue stays stopped.
+
+With PAPPL 1.4.13 only, a queue that a version without this file stopped, and
+that PAPPL saved as stopped, has to be resumed by hand once. PAPPL 1.3.1 does
+not save that state: the restart that comes with the update loads the queue
+back idle.
+
+A job may start just as the application stops the queue. PAPPL then stops the
+queue when that job ends. Until then, the application leaves the queue alone;
+afterwards, it resumes it once the printer answers.
 
 A queue that you stop (web interface or IPP) has no such file, and the
 application does not resume it (except in the case of a
@@ -426,7 +434,13 @@ PAPPL does not tell the application who stopped a queue. So:
 - a stop asked for (over IPP) while the application already holds the queue
   stopped changes nothing: the queue is resumed when the printer answers;
 - a queue that you resume while the printer cannot be reached, with no job
-  to print, is stopped again by the application within seconds.
+  to print, is stopped again by the application within seconds;
+- while the application's stop waits for a job to end, a stop that you ask
+  for changes nothing either. If you resume the queue then, PAPPL shows it
+  idle although the job goes on. Once another job starts, the application no
+  longer holds the queue, and a later stop of yours stays. If you resume it
+  and stop it again before that, the application cannot tell, and resumes the
+  queue when the printer answers.
 
 The decisions are covered by the unit tests; none of this has been tried on a
 running service.
