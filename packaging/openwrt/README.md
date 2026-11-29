@@ -29,7 +29,10 @@ Everything else comes from the official feeds: OpenSSL, zlib and libusb
   (`dest.c`: no member named `num_local`). `libcups24/patches/` holds the
   upstream fix, two lines in `cups/dest.c` (OpenPrinting/cups issue #1739,
   commit 23a183b). Remove it when `PKG_VERSION` moves to a release that has
-  it.
+  it. The file keeps the form `make package/libcups24/refresh` writes
+  (`quilt refresh -p ab --no-index --no-timestamps`): the mail header and
+  the diffstat of `git format-patch`, then `--- a/…` and `+++ b/…` with no
+  `diff --git` or `index` line. The build job fails on any other form.
 - **Sources of `sp211-printer-app`.** They are not downloaded: the package
   takes them from the repository that holds the feed, three directories
   above its Makefile. Use the feed in place, inside a clone of the
