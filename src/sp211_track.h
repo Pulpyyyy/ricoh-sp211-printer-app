@@ -52,7 +52,8 @@ typedef enum {
   SP211_TRACK_DONE,      /* the printer released the job: it is printed */
   SP211_TRACK_NO_STATUS, /* the printer sent no status: finished once sent, as before */
   SP211_TRACK_LOST,      /* the printer stopped answering while it held the job */
-  SP211_TRACK_STOPPED    /* the service stopped before the printer released the job */
+  SP211_TRACK_STOPPED,   /* the service stopped before the printer released the job */
+  SP211_TRACK_UNSENT     /* the job's data could not all be sent to the printer */
 } sp211_track_phase;
 
 typedef struct {
@@ -98,11 +99,17 @@ int sp211_track_tick(sp211_track *t, time_t now);
  * the job, which the printer may still print. Returns SP211_TRACK_CHANGED_*. */
 int sp211_track_stop(sp211_track *t);
 
-/* True when the tracking is over (DONE, NO_STATUS, LOST or STOPPED). */
+/* The job's data could not all be sent: the link failed while it was sent, the
+ * last flush included (sp211_send.h). Only before sp211_track_sent(). Returns
+ * SP211_TRACK_CHANGED_*. */
+int sp211_track_unsent(sp211_track *t);
+
+/* True when the tracking is over (DONE, NO_STATUS, LOST, STOPPED or UNSENT). */
 bool sp211_track_finished(const sp211_track *t);
 
-/* True when the job ended without the printer releasing it (LOST or
- * STOPPED): the job is then aborted, never completed. */
+/* True when the job ended without the printer releasing it (LOST or STOPPED)
+ * or without all its data (UNSENT): the job is then aborted, never
+ * completed. */
 bool sp211_track_failed(const sp211_track *t);
 
 /* True while the job's data is sent and a read is due (every
@@ -128,6 +135,10 @@ unsigned sp211_track_reasons(const sp211_track *t);
  * printer's message over MQTT: */
 #define SP211_TRACK_MSG_NEEDS_PAPER \
   "Out of paper: load paper in tray 1, then press the Start key on the printer."
+/* ...this one when the job's data could not all be sent: */
+#define SP211_TRACK_MSG_UNSENT \
+  "The job could not be sent to the printer in full (switched off, disconnected or USB error); " \
+  "it may be partly printed or not at all."
 /* ...and this one when the service stopped while the job was followed: */
 #define SP211_TRACK_MSG_STOPPED \
   "The service stopped before the printer had finished the job; the printer may still print it."

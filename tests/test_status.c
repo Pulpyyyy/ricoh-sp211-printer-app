@@ -13,6 +13,7 @@
 #include "sp211_json.h"
 #include "sp211_power.h"
 #include "sp211_restart.h"
+#include "sp211_send.h"
 #include "sp211_state.h"
 #include "sp211_status.h"
 #include "sp211_track.h"
@@ -944,6 +945,178 @@ static void test_track_stop(void) {
   CHECK(sp211_track_stop(&t) == 0 && t.phase == SP211_TRACK_DONE && !sp211_track_failed(&t));
 }
 
+/* The job's data could not all be sent: aborted, never completed. */
+static void test_track_unsent(void) {
+  sp211_track t;
+  sp211_status held, idle;
+  packet(&held, 1, 0, 0);
+  packet(&idle, 0, 0, 0);
+  time_t now = 100;
+  /* no packet before the link failed: this ended as NO_STATUS, completed */
+  sp211_track_start(&t, now);
+  CHECK(sp211_send_end(&t, false, now) == SP211_TRACK_CHANGED_PHASE);
+  CHECK(t.phase == SP211_TRACK_UNSENT && sp211_track_finished(&t) && sp211_track_failed(&t));
+  CHECK(!sp211_track_read_due(&t, now + 100) && sp211_track_reasons(&t) == 0);
+  CHECK(message_is(&t, SP211_TRACK_MSG_UNSENT));
+  CHECK(strlen(SP211_TRACK_MSG_UNSENT) < 160); /* the buffer of the job message */
+  /* nothing after that changes the end */
+  CHECK(sp211_track_sent(&t, now + 1) == 0);
+  for (int i = 0; i < SP211_TRACK_MAX_FAILURES; i++) sp211_track_read_failed(&t, now + 2 + i);
+  CHECK(sp211_track_tick(&t, now + 3600) == 0);
+  CHECK(sp211_track_packet(&t, &idle, now + 3601) == 0);
+  CHECK(sp211_track_stop(&t) == 0 && sp211_track_unsent(&t) == 0);
+  CHECK(t.phase == SP211_TRACK_UNSENT && sp211_track_failed(&t));
+
+  /* a packet read between two pages said the printer holds the job */
+  sp211_track_start(&t, now);
+  sp211_track_packet(&t, &held, now);
+  CHECK(sp211_send_end(&t, false, now + 1) == SP211_TRACK_CHANGED_PHASE);
+  CHECK(t.phase == SP211_TRACK_UNSENT && !sp211_track_needs_paper(&t));
+
+  /* only while the data is sent */
+  sp211_track_start(&t, now);
+  CHECK(sp211_send_end(&t, true, now) & SP211_TRACK_CHANGED_PHASE);
+  CHECK(sp211_track_unsent(&t) == 0 && t.phase == SP211_TRACK_PRINTING);
+  /* a job the service stop has ended stays so */
+  sp211_track_start(&t, now);
+  sp211_track_stop(&t);
+  CHECK(sp211_send_end(&t, false, now) == 0 && t.phase == SP211_TRACK_STOPPED);
+}
+
+/* The send path, simulated: PAPPL's write buffer as device.c of 1.3.1 and
+ * 1.4.13 handles it, over a link that fails after some bytes. */
+#define FAKE_BUFFER 8192
+typedef struct {
+  unsigned char buffer[FAKE_BUFFER];
+  size_t used;
+  size_t wire;        /* bytes the printer has taken */
+  size_t room;        /* bytes the link takes before it fails */
+  int outages;        /* failed transfers before the link works again; -1: never */
+  size_t max_sent;    /* bytes one transfer takes at most */
+  int empty;          /* zero-length transfers asked */
+  bool lost;
+} fake_device;
+
+static bool fake_transfer(void *ctx, const unsigned char *data, int len, int *sent) {
+  fake_device *d = ctx;
+  (void)data;
+  if (len <= 0) d->empty++;
+  size_t n = (size_t)len < d->max_sent ? (size_t)len : d->max_sent;
+  if (n > d->room) n = d->room;
+  if (!n && d->outages) {
+    if (d->outages > 0 && !--d->outages) d->room = (size_t)-1;
+    return false;
+  }
+  d->room -= n;
+  d->wire += n;
+  *sent = (int)n;
+  return true;
+}
+
+static ssize_t fake_pappl_write_cb(fake_device *d, const void *data, size_t n) {
+  return sp211_send_transfers(fake_transfer, d, data, n, &d->lost);
+}
+
+/* papplDeviceFlush(): the result is dropped, the buffer emptied */
+static void fake_flush(fake_device *d) {
+  if (d->used) {
+    (void)fake_pappl_write_cb(d, d->buffer, d->used);
+    d->used = 0;
+  }
+}
+
+static ssize_t fake_write(fake_device *d, const void *data, size_t n) {
+  if (d->used + n > FAKE_BUFFER && d->used) {
+    if (fake_pappl_write_cb(d, d->buffer, d->used) < 0) return -1;
+    d->used = 0;
+  }
+  if (n < FAKE_BUFFER) {
+    memcpy(d->buffer + d->used, data, n);
+    d->used += n;
+    return (ssize_t)n;
+  }
+  return fake_pappl_write_cb(d, data, n);
+}
+
+static void fake_init(fake_device *d, size_t room) {
+  memset(d, 0, sizeof *d);
+  d->room = room;
+  d->outages = -1;
+  d->max_sent = (size_t)-1;
+}
+
+/* The end of a job as follow_to_end() does it: flush, then the check
+ * (sp211_usbdev_flush()), then the tracking, with a printer that sends no
+ * status. Returns true when the job is completed. */
+static bool fake_job_end(fake_device *d, bool written) {
+  sp211_track t;
+  sp211_track_start(&t, 0);
+  bool delivered = false;
+  if (written) {
+    fake_flush(d);
+    delivered = !d->lost;
+  }
+  sp211_send_end(&t, delivered, 1);
+  for (int i = 0; i < SP211_TRACK_MAX_FAILURES; i++) sp211_track_read_failed(&t, 2 + i);
+  CHECK(sp211_track_finished(&t));
+  CHECK(t.phase == (delivered ? SP211_TRACK_NO_STATUS : SP211_TRACK_UNSENT));
+  return written && !sp211_track_failed(&t);
+}
+
+static void test_send_path(void) {
+  static unsigned char data[200000];
+  fake_device d;
+
+  /* a short job stays in the buffer: nothing fails before the last flush */
+  fake_init(&d, (size_t)-1);
+  CHECK(fake_write(&d, data, 2048) == 2048 && fake_write(&d, data, 1000) == 1000);
+  CHECK(d.wire == 0);
+  CHECK(fake_job_end(&d, true) && d.wire == 3048 && !d.lost);
+
+  /* the link is down at the last flush, which says nothing: aborted */
+  fake_init(&d, 0);
+  CHECK(fake_write(&d, data, 3048) == 3048);
+  CHECK(!fake_job_end(&d, true) && d.lost && d.wire == 0 && d.used == 0);
+
+  /* it drops in the middle of the last flush */
+  fake_init(&d, 1000);
+  fake_write(&d, data, 3048);
+  CHECK(!fake_job_end(&d, true) && d.wire == 1000);
+
+  /* the flush PAPPL makes before a read, between two pages: it fails, the
+   * data is gone, and the link works again for the rest of the job */
+  fake_init(&d, 0);
+  d.outages = 1;
+  fake_write(&d, data, 3048);
+  fake_flush(&d);
+  CHECK(fake_write(&d, data, 2048) == 2048);
+  CHECK(!fake_job_end(&d, true) && d.wire == 2048);
+
+  /* making room, PAPPL takes a flush sent in part for a success */
+  fake_init(&d, 4096);
+  d.outages = 1;
+  for (int i = 0; i < 4; i++) CHECK(fake_write(&d, data, 2048) == 2048);
+  CHECK(fake_write(&d, data, 2048) == 2048 && d.lost); /* no error seen here */
+  CHECK(!fake_job_end(&d, true));
+
+  /* a write that fails outright: the job's data was not sent */
+  fake_init(&d, 0);
+  for (int i = 0; i < 4; i++) CHECK(fake_write(&d, data, 2048) == 2048);
+  CHECK(fake_write(&d, data, 2048) == -1);
+  CHECK(!fake_job_end(&d, false));
+
+  /* a large write, as for a job in the printer's own format: cut into
+   * transfers, short ones included, none of zero length */
+  fake_init(&d, (size_t)-1);
+  d.max_sent = 4000;
+  CHECK(fake_write(&d, data, sizeof data) == (ssize_t)sizeof data);
+  CHECK(fake_job_end(&d, true) && d.wire == sizeof data && d.empty == 0);
+  fake_init(&d, 70000);
+  CHECK(fake_write(&d, data, sizeof data) == 70000 && d.lost);
+  bool lost = false;
+  CHECK(sp211_send_transfers(fake_transfer, &d, data, 0, &lost) == 0 && !lost && d.empty == 0);
+}
+
 /* PAPPL's state file after a stop (sp211_restart.h). */
 static int fixed_line_is(const char *in, bool changed, const char *want) {
   char line[512];
@@ -1311,6 +1484,8 @@ int main(void) {
   test_track_no_status();
   test_track_lost();
   test_track_stop();
+  test_track_unsent();
+  test_send_path();
   test_restart_job_line();
   test_restart_file();
   test_offline_queue();

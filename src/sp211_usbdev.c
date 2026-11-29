@@ -11,6 +11,11 @@ bool sp211_usbdev_reopen(pappl_device_t *device) {
   return true;
 }
 
+bool sp211_usbdev_flush(pappl_device_t *device) {
+  papplDeviceFlush(device);
+  return true;
+}
+
 #else
 
 #include <errno.h>
@@ -20,6 +25,8 @@ bool sp211_usbdev_reopen(pappl_device_t *device) {
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#include "sp211_send.h"
 
 #define ID_TIMEOUT_MS 5000
 
@@ -32,6 +39,7 @@ typedef struct {
   unsigned char write_endp, read_endp; /* endpoint addresses; read_endp 0 = none */
   bool gone;       /* a transfer said the device no longer exists */
   bool discard;    /* usb_write() drops what it gets (sp211_usbdev_reopen()) */
+  bool lost;       /* bytes were not sent since sp211_usbdev_reopen() */
   char device_id[1024];
   char uri[1024];  /* the URI it was opened with, to find it again */
 } usbdev_t;
@@ -324,6 +332,7 @@ bool sp211_usbdev_reopen(pappl_device_t *device) {
   u->discard = true;
   papplDeviceFlush(device);
   u->discard = false;
+  u->lost = false; /* what is written from here on is this job's */
   if (!u->gone) {
     /* still there? The device ID request is what PAPPL itself sends; it
      * changes nothing on the printer. */
@@ -356,25 +365,33 @@ bool sp211_usbdev_reopen(pappl_device_t *device) {
   return true;
 }
 
+/* One bulk OUT transfer (sp211_transfer_fn). */
+static bool usb_transfer(void *ctx, const unsigned char *data, int len, int *sent) {
+  pappl_device_t *device = ctx;
+  usbdev_t *u = papplDeviceGetData(device);
+  int err = libusb_bulk_transfer(u->handle, u->write_endp, (unsigned char *)data, len, sent, 0);
+  if (err >= 0 || err == LIBUSB_ERROR_TIMEOUT) return true;
+  if (err == LIBUSB_ERROR_NO_DEVICE) u->gone = true;
+  papplDeviceError(device, "Unable to send print data: %s", libusb_strerror(err));
+  return false;
+}
+
 static ssize_t usb_write(pappl_device_t *device, const void *buffer, size_t bytes) {
   usbdev_t *u = papplDeviceGetData(device);
-  size_t done = 0;
   if (u && u->discard) return (ssize_t)bytes; /* dropped, nothing sent */
-  if (!u || !u->handle) return -1;
-  /* never a zero-length transfer: it wedges the SP 211 */
-  while (done < bytes) {
-    int sent = 0;
-    int chunk = bytes - done > 65536 ? 65536 : (int)(bytes - done);
-    int err = libusb_bulk_transfer(u->handle, u->write_endp, (unsigned char *)buffer + done, chunk,
-                                   &sent, 0);
-    if (err < 0 && err != LIBUSB_ERROR_TIMEOUT) {
-      if (err == LIBUSB_ERROR_NO_DEVICE) u->gone = true;
-      papplDeviceError(device, "Unable to send print data: %s", libusb_strerror(err));
-      return done ? (ssize_t)done : -1;
-    }
-    done += (size_t)sent;
+  if (!u) return -1;
+  if (!u->handle) {
+    u->lost = true;
+    return -1;
   }
-  return (ssize_t)done;
+  /* never a zero-length transfer: it wedges the SP 211 */
+  return sp211_send_transfers(usb_transfer, device, buffer, bytes, &u->lost);
+}
+
+bool sp211_usbdev_flush(pappl_device_t *device) {
+  papplDeviceFlush(device);
+  usbdev_t *u = papplDeviceGetData(device);
+  return !u || !u->lost; /* !u: not opened by this scheme, nothing known */
 }
 
 /* Reads the printer's status packets (bulk IN), waiting one second at most.

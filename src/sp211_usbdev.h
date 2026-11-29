@@ -45,4 +45,11 @@ void sp211_usbdev_register(void);
  * when built without libusb. */
 bool sp211_usbdev_reopen(pappl_device_t *device);
 
+/* At the end of a job's data: flushes PAPPL's write buffer, then tells whether
+ * everything written since sp211_usbdev_reopen() reached the printer, which
+ * papplDeviceFlush() alone does not (src/sp211_send.h). That covers the
+ * flushes PAPPL makes on its own, before a read or to make room. Always true
+ * when built without libusb, which cannot know. */
+bool sp211_usbdev_flush(pappl_device_t *device);
+
 #endif

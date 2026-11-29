@@ -20,9 +20,11 @@
  * pages the printer has finished, and the end of the job. A job is only
  * completed once the printer has released it, so that a job the printer
  * holds (no paper, red LED) stays "processing" and auto power off waits for
- * it. Nothing is sent to the printer for this. A stop of the service while
- * the printer holds a job aborts it at once, and keeps the jobs waiting
- * for the next start (src/sp211_restart.h). Not tried on the printer yet.
+ * it. Nothing is sent to the printer for this. A job whose data could not all
+ * be sent, up to its last flush, is aborted (src/sp211_send.h). A stop of the
+ * service while the printer holds a job aborts it at once, and keeps the jobs
+ * waiting for the next start (src/sp211_restart.h). Not tried on the printer
+ * yet.
  *
  * Toner save (the encoder halves the ink values) is a setting of the printer,
  * the vendor option "toner-save", off by default: a checkbox in the web
@@ -65,6 +67,7 @@
 #include "sp211_config.h"
 #include "sp211_mqtt.h"
 #include "sp211_restart.h"
+#include "sp211_send.h"
 #include "sp211_status.h"
 #include "sp211_track.h"
 #include "sp211_usb.h"
@@ -705,6 +708,8 @@ static void follow_publish(pappl_job_t *job, follow_t *f, bool ended) {
     else if (t->phase == SP211_TRACK_LOST)
       papplLogJob(job, PAPPL_LOGLEVEL_ERROR,
                   "The printer was switched off or disconnected while it held the job; the job is lost.");
+    else if (t->phase == SP211_TRACK_UNSENT)
+      papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "%s", SP211_TRACK_MSG_UNSENT);
     else if (t->phase == SP211_TRACK_STOPPED)
       papplLogJob(job, PAPPL_LOGLEVEL_WARN,
                   "The service is stopping before the printer has finished the job: the job is "
@@ -742,20 +747,21 @@ static void follow_poll(pappl_job_t *job, pappl_device_t *device, follow_t *f) {
   follow_publish(job, f, false);
 }
 
-/* After the last byte: reads the printer until it has released the job, it
- * goes away, the job is canceled or the service stops (within about two
+/* After the last byte: flushes the end of the job and checks that all of it
+ * reached the printer, then reads the printer until it has released the job,
+ * it goes away, the job is canceled or the service stops (within about two
  * seconds: one read, then the check). device NULL: the data could not be
- * sent, nothing to wait for. Returns false when the job must be aborted: the
- * printer lost it (switched off while it held it), or the service stopped
- * before the printer had released it, which may still print it; never
- * "completed" then, and never printed again after the restart. */
+ * sent. Nothing to wait for when the data did not all reach the printer.
+ * Returns false when the job must be aborted: that, the printer lost it
+ * (switched off while it held it), or the service stopped before the printer
+ * had released it, which may still print it; never "completed" then, and
+ * never printed again after the restart. */
 static bool follow_to_end(pappl_job_t *job, pappl_device_t *device, follow_t *f) {
   pappl_system_t *system = papplPrinterGetSystem(papplJobGetPrinter(job));
-  if (device) {
-    papplDeviceFlush(device); /* the end of the job, still in PAPPL's buffer */
-    f->changed |= sp211_track_sent(&f->t, mono_now());
-    follow_publish(job, f, false);
-  }
+  /* the end of the job is still in PAPPL's buffer */
+  bool delivered = device && sp211_usbdev_flush(device);
+  f->changed |= sp211_send_end(&f->t, delivered, mono_now());
+  follow_publish(job, f, false);
   while (device && !sp211_track_finished(&f->t)) {
     if (papplJobIsCanceled(job)) {
       if (f->t.held)
