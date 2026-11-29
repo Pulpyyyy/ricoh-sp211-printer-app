@@ -51,6 +51,29 @@ int sp211_parse_bool(const char *s, int dflt);
  * job that names none. job_value may be NULL. */
 int sp211_toner_save(int print_quality, const char *job_value, int printer_default);
 
+/* How a page received as a raster of xres x yres dpi is printed. The SP 211
+ * prints 600 lines per inch, with 600 dots per inch across, or 1200 in its
+ * 1200x600 dpi mode (the "hires" flag of the job header).
+ *   - xres 600 or 1200: the dots across, unchanged;
+ *   - yres 600: one raster line per printed line; 300: each raster line is
+ *     printed twice; 1200: two raster lines make one printed line, with the
+ *     higher ink value of the two at each dot, so that thin lines remain.
+ * The margins are 12 pt on every side, as in the original driver, in raster
+ * pixels. */
+typedef struct {
+  int hires;               /* 1200 dots per inch across */
+  unsigned margin_x;       /* left and right margins, raster pixels */
+  unsigned margin_y;       /* top and bottom margins, raster lines */
+  unsigned repeat;         /* printed lines made from one raster line: 1 or 2 */
+  unsigned merge;          /* raster lines that make one printed line: 1 or 2 */
+} sp211_raster_layout;
+
+#define SP211_MARGIN_PT 12
+
+/* Fills *l and returns 1 for a resolution the printer can print, returns 0
+ * for any other. */
+int sp211_raster_layout_for(unsigned xres, unsigned yres, sp211_raster_layout *l);
+
 /* The file that keeps the power settings changed over MQTT (auto on, auto off,
  * delay): sp211-mqtt.conf in the directory of the state file when the
  * "state-file" option is given, so that it lasts as long as that file does

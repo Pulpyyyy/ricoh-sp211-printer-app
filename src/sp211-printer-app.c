@@ -22,6 +22,11 @@
  * print-quality=normal the job follows the setting (sp211_toner_save()).
  * Not tried on paper yet.
  *
+ * A page is printed at 1200x600 dpi (the encoder's "hires" mode) when its
+ * raster has 1200 dots per inch across, at 600x600 dpi otherwise; rasters of
+ * 300 and 1200 lines per inch are brought to the printer's 600. Only 600x600
+ * is offered to clients for now (see driver_cb()). Not tried on paper yet.
+ *
  * With MQTT_HOST set, the printer is also published to Home Assistant over
  * MQTT, with a power switch that a plug can follow (src/sp211_mqtt.c).
  *
@@ -56,10 +61,10 @@
 #define DEVICE_ID "MFG:RICOH;MDL:SP 211;"
 #define TONER_SAVE "toner-save" /* the vendor option; PAPPL adds "-default" */
 
-/* 12 pt margins on every side, as in the original CUPS driver: hundredths of mm and 600 dpi pixels */
+/* 12 pt margins on every side, as in the original CUPS driver, in hundredths
+ * of mm (SP211_MARGIN_PT, in raster pixels: sp211_raster_layout_for()) */
 #define MARGIN_HMM 423
-#define MARGIN_PX 100
-#define RESOLUTION 600
+#define RESOLUTION 600 /* the only resolution offered: see driver_cb() */
 
 typedef struct {
   const char *ipp; /* IPP keyword */
@@ -118,11 +123,20 @@ bool sp211_app_set_toner_save(pappl_printer_t *printer, bool on) {
 
 typedef struct {
   lilo2_buf out;       /* encoded data not yet sent to the printer */
+  lilo2_job hdr;       /* the job header; it goes out with the first page,
+                        * whose resolution it gives */
+  bool hdr_written;
   lilo2_page pg;       /* page being encoded */
+  sp211_raster_layout layout; /* how the raster of this page is printed */
   unsigned x0, y0;     /* top left corner of the imageable area, in raster pixels */
-  unsigned w, h;       /* imageable area, in pixels at 600 dpi */
-  unsigned lines;      /* lines given to the encoder for this page */
-  unsigned char *ink;  /* one line of 8-bit ink values (255 = black) */
+  unsigned w;          /* imageable width, in raster pixels and in printed dots */
+  unsigned rows;       /* imageable height, in raster lines */
+  unsigned h;          /* imageable height, in printed lines (600 per inch) */
+  unsigned lines;      /* printed lines given to the encoder for this page */
+  bool pending;        /* ink holds the first of two raster lines that make one
+                        * printed line, the other one not seen yet */
+  unsigned char *ink;  /* the printed line being made: 8-bit ink values (255 = black) */
+  unsigned char *row;  /* one raster line of the imageable area, as ink values */
   int toner_save;      /* chosen when the job starts, the same for all its pages */
 } job_data_t;
 
@@ -150,36 +164,47 @@ static void free_job_data(pappl_job_t *job, job_data_t *jd) {
   if (!jd) return;
   lilo2_buf_free(&jd->out);
   free(jd->ink);
+  free(jd->row);
   free(jd);
   papplJobSetData(job, NULL);
 }
 
+/* The job header goes out with the first page, or at the end of a job
+ * without pages: it holds the resolution, which only the pages give (a
+ * client's raster carries its own). */
+static void write_job_header(job_data_t *jd) {
+  if (jd->hdr_written) return;
+  lilo2_job_header(&jd->out, &jd->hdr);
+  jd->hdr_written = true;
+}
+
 static bool sp211_rstartjob(pappl_job_t *job, pappl_pr_options_t *options,
                             pappl_device_t *device) {
+  (void)device;
   job_data_t *jd = calloc(1, sizeof *jd);
   if (!jd) return false;
   papplJobSetData(job, jd);
 
-  lilo2_job hdr = {0};
+  lilo2_job *hdr = &jd->hdr;
   /* PAPPL sends each page once; the printer makes the copies itself. */
-  hdr.copies = options->copies > 0 ? options->copies : 1;
+  hdr->copies = options->copies > 0 ? options->copies : 1;
   /* options->vendor only holds the attributes the job carries, not the
    * printer's defaults */
   jd->toner_save = sp211_toner_save((int)options->print_quality,
                                     cupsGetOption(TONER_SAVE, options->num_vendor, options->vendor),
                                     sp211_app_get_toner_save(papplJobGetPrinter(job)));
-  hdr.toner_save = jd->toner_save;
+  hdr->toner_save = jd->toner_save;
   papplLogJob(job, PAPPL_LOGLEVEL_INFO, "toner save %s (print-quality %s)",
               jd->toner_save ? "on" : "off",
               ippEnumString("print-quality", (int)options->print_quality));
-  hdr.title = papplJobGetName(job);
-  hdr.user = papplJobGetUsername(job);
+  /* the job's own strings, which last as long as the job */
+  hdr->title = papplJobGetName(job);
+  hdr->user = papplJobGetUsername(job);
   time_t t = papplJobGetTimeCreated(job);
   struct tm lt;
   localtime_r(&t, &lt);
-  hdr.ctime = (uint32_t)(t + lt.tm_gmtoff); /* the printer shows local time */
-  lilo2_job_header(&jd->out, &hdr);
-  return send_out(device, jd);
+  hdr->ctime = (uint32_t)(t + lt.tm_gmtoff); /* the printer shows local time */
+  return true;
 }
 
 static bool sp211_rstartpage(pappl_job_t *job, pappl_pr_options_t *options,
@@ -189,25 +214,44 @@ static bool sp211_rstartpage(pappl_job_t *job, pappl_pr_options_t *options,
   if (!jd) return false;
   const cups_page_header2_t *hd = &options->header;
 
-  /* The raster covers the whole sheet; the printer takes the imageable area. */
   unsigned fw = hd->cupsWidth, fh = hd->cupsHeight;
-  jd->x0 = MARGIN_PX;
-  jd->y0 = MARGIN_PX;
-  jd->w = fw > 2 * MARGIN_PX ? fw - 2 * MARGIN_PX : fw;
-  jd->h = fh > 2 * MARGIN_PX ? fh - 2 * MARGIN_PX : fh;
-  if (fw <= 2 * MARGIN_PX) jd->x0 = 0;
-  if (fh <= 2 * MARGIN_PX) jd->y0 = 0;
+  unsigned xres = hd->HWResolution[0], yres = hd->HWResolution[1];
+  sp211_raster_layout *l = &jd->layout;
+  if (!sp211_raster_layout_for(xres, yres, l)) {
+    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "page %d: unsupported resolution %dx%d", (int)page,
+                (int)xres, (int)yres);
+    return false;
+  }
+  /* 600 or 1200 dots across is a setting of the whole job */
+  if (jd->hdr_written && l->hires != jd->hdr.hires) {
+    papplLogJob(job, PAPPL_LOGLEVEL_ERROR,
+                "page %d: %dx%d dpi, while the job started at %s dots per inch across", (int)page,
+                (int)xres, (int)yres, jd->hdr.hires ? "1200" : "600");
+    return false;
+  }
+
+  /* The raster covers the whole sheet; the printer takes the imageable area.
+   * Its lines may be printed twice (300 lines per inch) or two by two (1200
+   * lines per inch): the printer prints 600 lines per inch. */
+  jd->x0 = fw > 2 * l->margin_x ? l->margin_x : 0;
+  jd->y0 = fh > 2 * l->margin_y ? l->margin_y : 0;
+  jd->w = fw - 2 * jd->x0;
+  jd->rows = fh - 2 * jd->y0;
+  jd->h = (jd->rows * l->repeat + l->merge - 1) / l->merge;
   jd->lines = 0;
+  jd->pending = false;
 
   free(jd->ink);
+  free(jd->row);
   jd->ink = calloc(jd->w, 1);
-  if (!jd->ink) return false;
+  jd->row = calloc(jd->w, 1);
+  if (!jd->ink || !jd->row) return false;
 
   /* The paper size is the one of the page received: a client that sends a
    * raster often leaves "media" out of the request, which then holds the
    * printer's default. */
-  int width_hmm = (int)((long long)fw * 2540 / RESOLUTION);
-  int length_hmm = (int)((long long)fh * 2540 / RESOLUTION);
+  int width_hmm = (int)((long long)fw * 2540 / xres);
+  int length_hmm = (int)((long long)fh * 2540 / yres);
   pwg_media_t *pwg = pwgMediaForSize(width_hmm, length_hmm);
   const char *size_name = pwg ? pwg->pwg : options->media.size_name;
   const char *size = map_lookup(sizes, COUNT(sizes), size_name);
@@ -229,48 +273,72 @@ static bool sp211_rstartpage(pappl_job_t *job, pappl_pr_options_t *options,
   papplLogJob(job, PAPPL_LOGLEVEL_INFO,
               "page %d: raster %dx%d at %dx%d dpi, %d bits, color space %d, size %s (%s), "
               "source %s, type %s, copies %d",
-              (int)page, (int)fw, (int)fh, (int)hd->HWResolution[0], (int)hd->HWResolution[1],
+              (int)page, (int)fw, (int)fh, (int)xres, (int)yres,
               (int)hd->cupsBitsPerPixel, (int)hd->cupsColorSpace, size_name, size ? size : "?",
               options->media.source, options->media.type, options->copies);
 
-  if (hd->HWResolution[0] != RESOLUTION || hd->HWResolution[1] != RESOLUTION) {
-    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "unsupported resolution %dx%d",
-                (int)hd->HWResolution[0], (int)hd->HWResolution[1]);
-    return false;
+  if (!jd->hdr_written) {
+    jd->hdr.hires = l->hires;
+    papplLogJob(job, PAPPL_LOGLEVEL_INFO, "printing at %s dpi", l->hires ? "1200x600" : "600x600");
+    write_job_header(jd);
   }
   return lilo2_page_begin(&jd->pg, &jd->out) == 0;
+}
+
+/* Gives the printed line in ink to the encoder. */
+static void put_ink(job_data_t *jd) {
+  lilo2_page_line(&jd->pg, jd->ink);
+  jd->lines++;
 }
 
 static bool sp211_rwriteline(pappl_job_t *job, pappl_pr_options_t *options,
                              pappl_device_t *device, unsigned y, const unsigned char *line) {
   job_data_t *jd = papplJobGetData(job);
   if (!jd) return false;
-  if (y < jd->y0 || y - jd->y0 >= jd->h) return true; /* outside the imageable area */
+  if (y < jd->y0 || y - jd->y0 >= jd->rows) return true; /* outside the imageable area */
 
   const cups_page_header2_t *hd = &options->header;
+  const sp211_raster_layout *l = &jd->layout;
   unsigned bpp = hd->cupsBitsPerPixel;
   /* white-is-high spaces (sGray, W) store paper as 255 or as a set bit */
   int white_high = hd->cupsColorSpace == CUPS_CSPACE_SW || hd->cupsColorSpace == CUPS_CSPACE_W;
+  unsigned r = y - jd->y0;               /* raster line in the imageable area */
+  unsigned at = r * l->repeat / l->merge; /* the first printed line it makes */
 
+  /* a first half whose second half did not come is printed alone */
+  if (jd->pending && at != jd->lines) {
+    put_ink(jd);
+    jd->pending = false;
+  }
   /* missing lines (none expected) are left white */
-  while (jd->lines < y - jd->y0) {
+  while (jd->lines < at) {
     memset(jd->ink, 0, jd->w);
-    lilo2_page_line(&jd->pg, jd->ink);
-    jd->lines++;
+    put_ink(jd);
   }
 
   for (unsigned x = 0; x < jd->w; x++) {
     unsigned sx = x + jd->x0, v;
-    if (sx >= hd->cupsWidth) { jd->ink[x] = 0; continue; }
+    if (sx >= hd->cupsWidth) { jd->row[x] = 0; continue; }
     if (bpp == 1) {
       v = (line[sx >> 3] >> (7 - (sx & 7)) & 1) ? 255 : 0;
     } else {
       v = line[sx * (bpp / 8)];
     }
-    jd->ink[x] = (unsigned char)(white_high ? 255 - v : v);
+    jd->row[x] = (unsigned char)(white_high ? 255 - v : v);
   }
-  lilo2_page_line(&jd->pg, jd->ink);
-  jd->lines++;
+
+  if (jd->pending) { /* second half: the higher ink value of the two lines */
+    for (unsigned x = 0; x < jd->w; x++)
+      if (jd->row[x] > jd->ink[x]) jd->ink[x] = jd->row[x];
+    put_ink(jd);
+    jd->pending = false;
+  } else {
+    memcpy(jd->ink, jd->row, jd->w);
+    if (l->merge == 2 && r % 2 == 0)
+      jd->pending = true;
+    else
+      for (unsigned i = 0; i < l->repeat; i++) put_ink(jd);
+  }
 
   /* keep the buffer small: send each band once the encoder has written it */
   if (jd->out.len >= 65536) return send_out(device, jd);
@@ -283,11 +351,12 @@ static bool sp211_rendpage(pappl_job_t *job, pappl_pr_options_t *options,
   (void)page;
   job_data_t *jd = papplJobGetData(job);
   if (!jd) return false;
-  memset(jd->ink, 0, jd->w);
-  while (jd->lines < jd->h) { /* the encoder needs every line of the page */
-    lilo2_page_line(&jd->pg, jd->ink);
-    jd->lines++;
+  if (jd->pending) { /* the last line of an odd number of raster lines */
+    put_ink(jd);
+    jd->pending = false;
   }
+  memset(jd->ink, 0, jd->w);
+  while (jd->lines < jd->h) put_ink(jd); /* the encoder needs every line of the page */
   lilo2_page_end(&jd->pg);
   return send_out(device, jd);
 }
@@ -297,6 +366,7 @@ static bool sp211_rendjob(pappl_job_t *job, pappl_pr_options_t *options,
   (void)options;
   job_data_t *jd = papplJobGetData(job);
   if (!jd) return false;
+  write_job_header(jd); /* a job without pages */
   lilo2_job_end(&jd->out);
   bool ok = send_out(device, jd);
   free_job_data(job, jd);
@@ -574,6 +644,17 @@ static bool driver_cb(pappl_system_t *system, const char *driver_name, const cha
   data->sides_supported = PAPPL_SIDES_ONE_SIDED;
   data->sides_default = PAPPL_SIDES_ONE_SIDED;
 
+  /* The pages are printed at 600x600 or 1200x600 dpi, whatever the raster
+   * received (sp211_raster_layout_for()), but only 600x600 is offered. With
+   * PAPPL 1.3.1 and 1.4.13, adding 1200x600 here would:
+   *   - give it to print-quality=normal too: PAPPL takes entry num/2 for
+   *     normal, the last one for high (papplJobCreatePrintOptions()), and
+   *     CUPS clients do the same with pwg-raster-document-resolution-supported;
+   *   - announce RS600-1200 in urf-supported, made from the x values only,
+   *     so that AirPrint clients would send 1200x1200;
+   *   - distort the JPEG and PNG images that PAPPL renders itself: their
+   *     fit and fill scaling ignores the ratio of the two resolutions.
+   * See "Resolution" in README.md. */
   data->num_resolution = 1;
   data->x_resolution[0] = data->y_resolution[0] = RESOLUTION;
   data->x_default = data->y_default = RESOLUTION;

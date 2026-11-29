@@ -607,6 +607,32 @@ static void test_toner_save(void) {
   sp211_buf_free(&b);
 }
 
+static int layout_is(unsigned xres, unsigned yres, int hires, unsigned margin_x,
+                     unsigned margin_y, unsigned repeat, unsigned merge) {
+  sp211_raster_layout l;
+  memset(&l, 0xff, sizeof l);
+  return sp211_raster_layout_for(xres, yres, &l) && l.hires == hires && l.margin_x == margin_x &&
+         l.margin_y == margin_y && l.repeat == repeat && l.merge == merge;
+}
+
+static void test_raster_layout(void) {
+  /* the printer's own resolutions */
+  CHECK(layout_is(600, 600, 0, 100, 100, 1, 1));
+  CHECK(layout_is(1200, 600, 1, 200, 100, 1, 1));
+  /* draft from a CUPS client (RS600 in urf-supported): lines printed twice */
+  CHECK(layout_is(600, 300, 0, 100, 50, 2, 1));
+  /* 1200 dpi square: two lines make one */
+  CHECK(layout_is(1200, 1200, 1, 200, 200, 1, 2));
+  CHECK(layout_is(600, 1200, 0, 100, 200, 1, 2));
+  CHECK(layout_is(1200, 300, 1, 200, 50, 2, 1));
+  /* anything else is refused */
+  sp211_raster_layout l;
+  CHECK(!sp211_raster_layout_for(300, 300, &l));
+  CHECK(!sp211_raster_layout_for(2400, 600, &l));
+  CHECK(!sp211_raster_layout_for(600, 400, &l));
+  CHECK(!sp211_raster_layout_for(0, 0, &l));
+}
+
 int main(void) {
   from_hex(IDLE_HEX, IDLE, 64);
   from_hex(PAPER_OUT_HEX, PAPER_OUT, 64);
@@ -625,6 +651,7 @@ int main(void) {
   test_default_file();
   test_mqtt_settings_path();
   test_toner_save();
+  test_raster_layout();
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }
