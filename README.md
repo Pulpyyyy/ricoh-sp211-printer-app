@@ -331,7 +331,17 @@ package, `/etc/init.d/sp211-printer-app stop`) while a job is followed:
   sooner leaves the jobs as PAPPL last saved them;
 - a job whose data is being sent when the service stops is sent to the end
   first (half a job would be left in the printer), then aborted in the same
-  way.
+  way;
+- a job that waits for the printer to be switched on when the service
+  stops, or that PAPPL starts during the stop, is not sent at all: it is
+  "aborted" with the message "Not sent: ...", and is not printed after the
+  restart. Send it again. The jobs waiting behind it stay in the queue, as
+  above;
+- a queue stopped by hand (web interface or IPP) while a job prints is
+  still "processing" until that job ends: if the service stops before, with
+  jobs waiting, the application stops the queue as above, and resumes it at
+  the next start.
+  Stop it again after the restart if needed.
 
 The process killed, or the power cut, while a job is processing: PAPPL may
 have saved it as processing, which it would load back as a job that never

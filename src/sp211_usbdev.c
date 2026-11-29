@@ -31,6 +31,7 @@ typedef struct {
   int altset;
   unsigned char write_endp, read_endp; /* endpoint addresses; read_endp 0 = none */
   bool gone;       /* a transfer said the device no longer exists */
+  bool discard;    /* usb_write() drops what it gets (sp211_usbdev_reopen()) */
   char device_id[1024];
   char uri[1024];  /* the URI it was opened with, to find it again */
 } usbdev_t;
@@ -312,6 +313,17 @@ static void usb_close(pappl_device_t *device) {
 bool sp211_usbdev_reopen(pappl_device_t *device) {
   usbdev_t *u = papplDeviceGetData(device);
   if (!u) return true; /* not opened by this scheme: left as it is */
+  /* Whatever is still in PAPPL's write buffer is the rest of an earlier job
+   * that could not be sent: papplDeviceWrite() keeps the buffer full when a
+   * write fails, and only papplDeviceFlush() always empties it (PAPPL 1.3.1
+   * and 1.4.13). Sent now, it would reach the printer ahead of this job's
+   * header (up to 8 KB from the middle of the other job). It is dropped
+   * instead: with discard set, usb_write() takes it without sending
+   * anything, whether the handle is valid or not. Nothing is in the buffer
+   * after a job sent in full, so this changes nothing then. */
+  u->discard = true;
+  papplDeviceFlush(device);
+  u->discard = false;
   if (!u->gone) {
     /* still there? The device ID request is what PAPPL itself sends; it
      * changes nothing on the printer. */
@@ -347,6 +359,7 @@ bool sp211_usbdev_reopen(pappl_device_t *device) {
 static ssize_t usb_write(pappl_device_t *device, const void *buffer, size_t bytes) {
   usbdev_t *u = papplDeviceGetData(device);
   size_t done = 0;
+  if (u && u->discard) return (ssize_t)bytes; /* dropped, nothing sent */
   if (!u || !u->handle) return -1;
   /* never a zero-length transfer: it wedges the SP 211 */
   while (done < bytes) {

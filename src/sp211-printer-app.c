@@ -550,13 +550,15 @@ static bool service_stopping(pappl_system_t *system) {
   return stop_signal || papplSystemIsShutdown(system);
 }
 
-/* A job ends because the service stops. PAPPL then starts the next job
- * waiting at once, and would send it to a printer that may still hold this
- * one: when jobs wait, the queue is stopped instead, so that they stay
- * pending and are printed after the next start, and a marker file says so.
- * PAPPL 1.4 saves the queue as stopped: status_timer() resumes it at the next
- * start when it finds the marker. Without the marker, the queue is left
- * running: it would otherwise stay stopped after the restart. */
+/* A job ends, or is not sent, while the service stops. PAPPL then starts
+ * the next job waiting at once, and would send it to a printer that may
+ * still hold this one: when jobs wait, the queue is stopped instead, so that
+ * they stay pending and are printed after the next start, and a marker file
+ * says so. PAPPL 1.4 saves the queue as stopped, 1.3.1 as idle:
+ * status_timer() resumes it at the next start when it finds the marker, in
+ * both cases. Without the marker, the queue is left running: it would
+ * otherwise stay stopped after the restart. Called twice for one job, it
+ * only writes the marker and stops the queue again. */
 static void hold_queue_for_stop(pappl_job_t *job) {
   pappl_printer_t *printer = papplJobGetPrinter(job);
   int active = papplPrinterGetNumberOfActiveJobs(printer);
@@ -581,11 +583,20 @@ static void hold_queue_for_stop(pappl_job_t *job) {
  * off and on since (sp211_usbdev_reopen()). Waits for it as PAPPL does when
  * it opens a device, one try every 5 s, until the job is canceled or the
  * service stops. Meanwhile the printer is "offline", which lets auto power on
- * (MQTT) switch it on. */
+ * (MQTT) switch it on. A job that starts, or still waits, while the service
+ * stops is not sent: it is aborted, and the queue stopped for the others. */
 static bool wait_for_printer(pappl_job_t *job, pappl_device_t *device) {
   pappl_printer_t *printer = papplJobGetPrinter(job);
   pappl_system_t *system = papplPrinterGetSystem(printer);
   bool waited = false;
+  if (service_stopping(system)) {
+    /* PAPPL starts the jobs waiting while it stops; this one would be sent
+     * to a printer that may still hold the last one, and be cut off */
+    papplLogJob(job, PAPPL_LOGLEVEL_WARN, "The service is stopping; the job was not sent.");
+    papplJobSetMessage(job, "Not sent: the service was stopping.");
+    hold_queue_for_stop(job);
+    return false;
+  }
   while (!sp211_usbdev_reopen(device)) {
     if (!waited) {
       papplLogJob(job, PAPPL_LOGLEVEL_WARN,
@@ -750,7 +761,6 @@ static bool follow_to_end(pappl_job_t *job, pappl_device_t *device, follow_t *f)
     }
     if (service_stopping(system)) {
       f->changed |= sp211_track_stop(&f->t);
-      hold_queue_for_stop(job);
       break;
     }
     follow_read(device, f);
@@ -763,6 +773,9 @@ static bool follow_to_end(pappl_job_t *job, pappl_device_t *device, follow_t *f)
     follow_publish(job, f, false);
     if (f->t.failures) sleep_seconds(1); /* a failed read returns at once */
   }
+  /* however the job ends (released, canceled, lost, never sent): if the
+   * service stops, PAPPL would start the next job at once */
+  if (service_stopping(system)) hold_queue_for_stop(job);
   bool failed = sp211_track_failed(&f->t);
   follow_publish(job, f, true);
   return !failed;
@@ -918,7 +931,12 @@ static bool status_timer(pappl_system_t *system, void *data) {
     if (!access(marker, F_OK)) {
       if (unlink(marker))
         papplLogPrinter(t.printer, PAPPL_LOGLEVEL_WARN, "Unable to remove '%s'.", marker);
-      if (papplPrinterGetState(t.printer) == IPP_PSTATE_STOPPED) {
+      /* PAPPL 1.4 loads the queue back stopped. PAPPL 1.3.1 loads it back
+       * idle, and starts no job until something else happens: resuming it
+       * (state idle, then PAPPL looks for a job to start, in both versions)
+       * starts the jobs waiting. Not while a job already prints: the queue
+       * runs then, and PAPPL looks for the next job when it ends. */
+      if (papplPrinterGetState(t.printer) != IPP_PSTATE_PROCESSING) {
         papplLogPrinter(t.printer, PAPPL_LOGLEVEL_INFO,
                         "Resuming the queue stopped when the service last stopped.");
         papplPrinterResume(t.printer);

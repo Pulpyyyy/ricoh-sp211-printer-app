@@ -37,7 +37,10 @@ void sp211_usbdev_register(void);
  * sent, never in the middle of one: it checks that the printer is still
  * there (a GET_DEVICE_ID request, as PAPPL sends to read the device ID) and,
  * once it is gone, finds it again by its URI and puts the new handle in
- * place. Returns true when the device can be used, false while the printer
+ * place. It first drops what PAPPL's write buffer still holds from an earlier
+ * job that could not be sent in full (a failed write leaves it there), so
+ * that it never goes to the printer ahead of this job: nothing of it is sent.
+ * Returns true when the device can be used, false while the printer
  * cannot be found (switched off, unplugged): call again later. Always true
  * when built without libusb. */
 bool sp211_usbdev_reopen(pappl_device_t *device);

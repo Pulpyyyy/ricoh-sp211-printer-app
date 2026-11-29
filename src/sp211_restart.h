@@ -16,7 +16,8 @@
  * the application stops the queue so that the next job is not sent to a
  * printer that holds one (it stays pending), and leaves a marker file next to
  * the state file; at the next start it resumes the queue it stopped
- * (PAPPL 1.4 saves a stopped queue as stopped).
+ * (PAPPL 1.4 saves a stopped queue as stopped; 1.3.1 saves it idle, but
+ * starts none of the jobs waiting until something else happens).
  *
  * No PAPPL: tested in tests/test_status.c.
  */
