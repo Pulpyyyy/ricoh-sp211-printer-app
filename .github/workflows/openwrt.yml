@@ -171,3 +171,4 @@ jobs:
           ./build/test_status
           python3 tests/test_gdi_status.py
           python3 tests/test_encoder.py
+          python3 tests/test_raster_types.py

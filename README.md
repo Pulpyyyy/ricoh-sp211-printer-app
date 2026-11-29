@@ -484,6 +484,15 @@ switched off and on. PAPPL 1.4.13 fixes this
 ([issue #434](https://github.com/michaelrsweet/pappl/issues/434)); Debian 13
 still ships 1.3.1, so the application keeps this workaround.
 
+Only 8-bit gray rasters are offered
+(`pwg-raster-document-type-supported` holds `sgray_8`), not 1-bit ones
+(`black_1`). For a 1-bit page, PAPPL 1.3.1 and 1.4.13 give the application
+their own 8-bit page header in place of the client's, with the packed lines
+unconverted, so the application cannot read the page, nor tell that it has
+1 bit. PAPPL does not check a page against the offered types: a client that
+sends a 1-bit page anyway gets it misprinted instead of refused. This comes
+from reading the PAPPL sources; no such page has been sent.
+
 `printer-impressions-completed` follows the printer's own counter upwards
 only: PAPPL counts the pages of a job that failed, and its API cannot lower
 the value. It is then ahead of the printer by those pages.
