@@ -341,6 +341,11 @@ Other ends of a job:
   once the printer is switched on again: the application finds the printer
   again at the start of each job, and the job says "Waiting for the printer
   to be switched on." meanwhile;
+- the job's data not all sent (the printer switched off or unplugged, or a
+  USB error, while it is sent, the last few kilobytes included): the job is
+  "aborted", with the message "The job could not be sent to the printer in
+  full (switched off, disconnected or USB error); it may be partly printed
+  or not at all.". Check the printer and send it again if needed;
 - no status packet for 30 s while no packet has said that the printer holds
   the job (or no status endpoint at all): the job is "completed" once its
   data is sent, as in the versions before this one. Once a packet has said

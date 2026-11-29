@@ -82,6 +82,7 @@ query, no `GDIC CANCEL` or `CONTINUE`, no `@SDC_SET`. From each packet
 | no packet for 30 s while the last packet did not say `0x22` = 1 (or none came), or no read endpoint | no status: completed once sent, as before |
 | no packet for 30 s after a packet with `0x22` = 1 | still waiting (a warning in the log): never completed on silence alone |
 | reads fail (device gone) while `0x22` = 1 | the printer was switched off: aborted |
+| some of the job's data could not be sent, the last flush included (`src/sp211_send.h`) | aborted, whatever the packets said |
 | the service stops (SIGTERM, SIGINT, Shutdown-System) before the printer releases the job | aborted, "the printer may still print it"; not printed again after the restart |
 
 Times are counted on `CLOCK_MONOTONIC`, so that a clock set by NTP during a

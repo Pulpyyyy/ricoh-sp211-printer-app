@@ -18,7 +18,8 @@ static bool active(const sp211_track *t) {
 bool sp211_track_finished(const sp211_track *t) { return !active(t); }
 
 bool sp211_track_failed(const sp211_track *t) {
-  return t->phase == SP211_TRACK_LOST || t->phase == SP211_TRACK_STOPPED;
+  return t->phase == SP211_TRACK_LOST || t->phase == SP211_TRACK_STOPPED ||
+         t->phase == SP211_TRACK_UNSENT;
 }
 
 /* Decides the end of the job, once all its data is sent. */
@@ -95,6 +96,12 @@ int sp211_track_stop(sp211_track *t) {
   return SP211_TRACK_CHANGED_PHASE;
 }
 
+int sp211_track_unsent(sp211_track *t) {
+  if (t->phase != SP211_TRACK_SENDING) return 0;
+  t->phase = SP211_TRACK_UNSENT;
+  return SP211_TRACK_CHANGED_PHASE;
+}
+
 bool sp211_track_read_due(const sp211_track *t, time_t now) {
   return t->phase == SP211_TRACK_SENDING && t->failures < SP211_TRACK_MAX_FAILURES &&
          (!t->have_read || now - t->last_read >= SP211_TRACK_SEND_READ_EVERY);
@@ -124,6 +131,8 @@ const char *sp211_track_message(const sp211_track *t, char *buf, size_t size) {
     snprintf(buf, size, "The printer was switched off or disconnected before it had printed the job.");
   else if (t->phase == SP211_TRACK_STOPPED)
     snprintf(buf, size, "%s", SP211_TRACK_MSG_STOPPED);
+  else if (t->phase == SP211_TRACK_UNSENT)
+    snprintf(buf, size, "%s", SP211_TRACK_MSG_UNSENT);
   else if (sp211_track_needs_paper(t))
     snprintf(buf, size, "%s", SP211_TRACK_MSG_NEEDS_PAPER);
   else if (t->printed && t->phase != SP211_TRACK_NO_STATUS)
