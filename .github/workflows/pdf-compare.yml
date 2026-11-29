@@ -5,7 +5,7 @@ name: PDF compare
 
 on:
   push:
-    branches: [dev]
+    branches: [dev, dev-pdf]
     paths:
       - 'src/sp211_pdf.*'
       - 'tools/pdf2pgm.c'
