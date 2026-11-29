@@ -503,7 +503,8 @@ Tested on one printer: Ricoh SP 211, firmware V1.06, Debian 13, PAPPL 1.3.1.
 | Printing from Windows (IPP Class Driver, gzip over IPPS) | verified on paper |
 | PWG raster and Apple raster (AirPrint) in, A4 and Letter | verified: same image bands as Ricoh's driver, byte for byte |
 | Heavy page (gray, about 350 KB of printer data) | verified on paper |
-| Paper size taken from the page received; copies | verified |
+| Paper size taken from the page received; copies of a raster job | verified |
+| Copies of a JPEG or PNG image: PAPPL sends the page once for each copy, so the job header asks the printer for one | implemented, not tested on the printer |
 | Toner level and toner low | verified: 50 % |
 | Toner empty (`toner-empty` at 0 %) | not tested |
 | Firmware version in `printer-firmware-string-version` | verified: V1.06 first; read at start-up |

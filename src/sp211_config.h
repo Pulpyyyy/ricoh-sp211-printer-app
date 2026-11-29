@@ -81,6 +81,23 @@ int sp211_raster_layout_for(unsigned xres, unsigned yres, sp211_raster_layout *l
  * same number. */
 int sp211_next_page_number(int *pages);
 
+/* The copies field of the job header (GDIJ): the number of times the printer
+ * prints the pages it receives. format is the MIME type of the job's document
+ * (papplJobGetFormat()), copies the number of copies the job asks for.
+ *
+ * PAPPL calls the raster callbacks from two places only, in 1.3.1 and 1.4.13:
+ *   - _papplJobProcessRaster() sends each page of the client's raster once, so
+ *     the printer makes the copies. It only gets documents whose format is
+ *     exactly image/pwg-raster or image/urf (job-ipp.c,
+ *     _papplJobCopyDocumentData());
+ *   - papplJobFilterImage(), behind PAPPL's JPEG and PNG filters, sends the
+ *     page once for each copy. The printer must then print it once, or N copies
+ *     give N x N sheets.
+ * So: copies (at least 1) for those two raster formats, 1 for any other, NULL
+ * included. A format we do not know can only come through a filter, and
+ * filters make their copies themselves, as papplJobFilterImage() does. */
+int sp211_header_copies(const char *format, int copies);
+
 /* The resolutions announced to clients, in dots per inch, the same across and
  * down: 600, 600 and 1200. The 600 is there twice on purpose. When PAPPL picks
  * the resolution of a job itself, it takes the first entry for
