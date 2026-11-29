@@ -237,7 +237,8 @@ static void build_state(mqtt_t *m, pappl_printer_t *printer, sp211_buf *b) {
   sp211_app_status st;
   sp211_app_get_status(&st);
   bool online = st.read ? st.online : !(preasons & PAPPL_PREASON_OFFLINE);
-  bool busy = active > 0 || pstate == IPP_PSTATE_PROCESSING;
+  /* a job the printer holds keeps the power: it is lost when the power goes */
+  bool busy = sp211_power_busy(active, pstate == IPP_PSTATE_PROCESSING, st.job_held);
   /* a test or maintenance page waiting counts as a job for the power */
   bool page_wait = m->page_request[0] != '\0';
   bool needs_power = busy || page_wait;
@@ -286,19 +287,23 @@ static void build_state(mqtt_t *m, pappl_printer_t *printer, sp211_buf *b) {
   sp211_buf_cat(&r, "]");
 
   char t[40];
-  sp211_buf_printf(b, "{\"state\":\"%s\",\"reasons\":%s,\"problem\":%s,\"message\":\"\"", state,
+  sp211_buf_printf(b, "{\"state\":\"%s\",\"reasons\":%s,\"problem\":%s,\"message\":", state,
                    sp211_buf_text(&r), problem ? "true" : "false");
+  sp211_buf_json_string(b, sp211_state_message(&st));
   sp211_buf_free(&r);
   sp211_buf_printf(b, ",\"accepting\":%s,\"active\":%d,\"online\":%s", accepting ? "true" : "false",
                    active, online ? "true" : "false");
   sp211_state_supplies(b, &st);
+  sp211_state_paper(b, &st);
   sp211_state_toner_save(b, sp211_app_get_toner_save(printer));
 
   sp211_buf_cat(b, ",\"job\":");
   if (job.id) {
     sp211_buf_printf(b, "{\"id\":%d,\"name\":", job.id);
     sp211_buf_json_string(b, job.name);
-    sp211_buf_printf(b, ",\"state\":\"%s\",\"pages\":%d}", job_state_keyword(job.state), job.pages);
+    sp211_buf_printf(b, ",\"state\":\"%s\",\"pages\":%d", job_state_keyword(job.state), job.pages);
+    sp211_state_job_printed(b, &st, job.id);
+    sp211_buf_cat(b, "}");
   } else {
     sp211_buf_cat(b, "null");
   }
@@ -457,6 +462,12 @@ static void build_discovery(mqtt_t *m, const char *firmware, sp211_buf *b) {
             "\"icon\":\"mdi:list-status\"");
   component(m, b, &first, "job_pages", "sensor", "Current job pages", "pages_completed",
             "{{ value_json.job.pages if value_json.job else 0 }}", ",\"icon\":\"mdi:file-multiple-outline\"");
+  component(m, b, &first, "job_printed", "sensor", "Current job printed", "pages_printed",
+            "{{ value_json.job.printed if value_json.job else 0 }}", ",\"icon\":\"mdi:file-check-outline\"");
+  component(m, b, &first, "paper", "sensor", "Paper", "paper_state", "{{ value_json.paper }}",
+            ",\"device_class\":\"enum\",\"options\":[\"ok\",\"empty\",\"unknown\"],\"icon\":\"mdi:tray\"");
+  component(m, b, &first, "held", "binary_sensor", "Job in the printer", "printer_holds_job",
+            "{{ 'ON' if value_json.held else 'OFF' }}", ",\"device_class\":\"running\",\"icon\":\"mdi:tray-full\"");
   component(m, b, &first, "last_job", "sensor", "Last job", "last_job",
             "{{ value_json.last_job.name if value_json.last_job else None }}", ",\"icon\":\"mdi:history\"");
   component(m, b, &first, "last_job_time", "sensor", "Last job time", "last_job_time",

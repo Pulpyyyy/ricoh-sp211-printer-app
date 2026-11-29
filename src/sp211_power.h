@@ -9,7 +9,8 @@
  *
  *   - auto on: a job waits and the printer is switched off -> on;
  *   - auto off: nothing to print for delay_min minutes -> off;
- *   - never off while a job is active or waiting.
+ *   - never off while a job is active or waiting, or while the printer
+ *     holds a job (it loses it when it loses power): sp211_power_busy().
  *
  * Without a linked plug (no command ever received from Home Assistant) the
  * switch only mirrors whether the printer answers, and nothing is decided.
@@ -42,6 +43,11 @@ int sp211_power_clamp_delay(long minutes);
  * plug as linked. Switching on starts a new idle period, so that a printer
  * switched on by hand is not switched off again at once. */
 void sp211_power_set(sp211_power *p, bool on, time_t now);
+
+/* Whether there is a job to keep the power for: jobs active or waiting in
+ * the queue, a job printing, or a job the printer holds (no paper, red LED).
+ * The "busy" of the functions below. */
+bool sp211_power_busy(int active_jobs, bool printing, bool printer_holds_job);
 
 /* One decision step. online: the printer answers on USB; busy: a job is
  * active or waiting. Returns true when p->on changed. */

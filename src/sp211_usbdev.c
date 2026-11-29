@@ -14,6 +14,7 @@ void sp211_usbdev_register(void) {}
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define ID_TIMEOUT_MS 5000
 
@@ -311,14 +312,25 @@ static ssize_t usb_write(pappl_device_t *device, const void *buffer, size_t byte
   return (ssize_t)done;
 }
 
+/* Reads the printer's status packets (bulk IN), waiting one second at most.
+ * Returns -1 without a read endpoint or once the printer is gone (switched
+ * off, unplugged); any other error is logged and taken as a read that got
+ * nothing, after the same second, so that a caller reading in a loop does
+ * not take a printer that is still there for one that went away. */
 static ssize_t usb_read(pappl_device_t *device, void *buffer, size_t bytes) {
   usbdev_t *u = papplDeviceGetData(device);
   int got = 0;
   if (!u || !u->read_endp) return -1;
   int err = libusb_bulk_transfer(u->handle, u->read_endp, buffer, (int)bytes, &got, 1000);
-  if (err < 0 && err != LIBUSB_ERROR_TIMEOUT) {
+  if (err == LIBUSB_ERROR_NO_DEVICE) {
     papplDeviceError(device, "Unable to read from the printer: %s", libusb_strerror(err));
     return -1;
+  }
+  if (err < 0 && err != LIBUSB_ERROR_TIMEOUT) {
+    papplDeviceError(device, "Unable to read from the printer: %s", libusb_strerror(err));
+    struct timespec ts = {1, 0};
+    nanosleep(&ts, NULL);
+    return got > 0 ? got : 0;
   }
   return got;
 }

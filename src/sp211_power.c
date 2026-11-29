@@ -23,6 +23,10 @@ void sp211_power_set(sp211_power *p, bool on, time_t now) {
   p->on = on;
 }
 
+bool sp211_power_busy(int active_jobs, bool printing, bool printer_holds_job) {
+  return active_jobs > 0 || printing || printer_holds_job;
+}
+
 bool sp211_power_step(sp211_power *p, bool online, bool busy, time_t now) {
   bool was = p->on;
 

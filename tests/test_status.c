@@ -14,6 +14,7 @@
 #include "sp211_power.h"
 #include "sp211_state.h"
 #include "sp211_status.h"
+#include "sp211_track.h"
 #include "sp211_usb.h"
 
 static int failures, checks;
@@ -633,6 +634,328 @@ static void test_raster_layout(void) {
   CHECK(!sp211_raster_layout_for(0, 0, &l));
 }
 
+/* ---- following a job on the printer (sp211_track.h) --------------------- */
+
+/* A packet built from the idle one captured above, with the fields of
+ * docs/STATUS_PROTOCOL.md: byte 0x22 the job held, bit 0x20 of byte 0x2B no
+ * paper, bytes 0x10-0x13 the pages finished in the job. */
+static void packet(sp211_status *st, int held, int paper_out, uint32_t pages) {
+  unsigned char p[64];
+  memcpy(p, IDLE, 64);
+  p[0x22] = (unsigned char)held;
+  if (paper_out) p[0x2b] |= 0x20;
+  p[0x10] = (unsigned char)pages;
+  p[0x11] = (unsigned char)(pages >> 8);
+  p[0x12] = (unsigned char)(pages >> 16);
+  p[0x13] = (unsigned char)(pages >> 24);
+  memset(st, 0, sizeof *st);
+  CHECK(sp211_decode_gdir(p, 64, st));
+}
+
+static int message_is(const sp211_track *t, const char *want) {
+  char buf[160];
+  return !strcmp(sp211_track_message(t, buf, sizeof buf), want);
+}
+
+static void test_track_decode(void) {
+  sp211_status st;
+  packet(&st, 1, 1, 0x01020304);
+  CHECK(st.jobs_pending == 1 && st.paper_out && st.job_pages_done == 0x01020304);
+  packet(&st, 0, 0, 0);
+  CHECK(st.jobs_pending == 0 && !st.paper_out && st.job_pages_done == 0);
+  /* the packet captured with the red LED: job held, tray empty */
+  CHECK(sp211_decode_gdir(PAPER_OUT, 64, &st) && st.jobs_pending && st.paper_out);
+}
+
+static void test_track_normal(void) {
+  sp211_track t;
+  sp211_status idle, held0, held1, held2;
+  packet(&idle, 0, 0, 0);
+  packet(&held0, 1, 0, 0);
+  packet(&held1, 1, 0, 1);
+  packet(&held2, 1, 0, 2);
+  time_t now = 1000;
+
+  sp211_track_start(&t, now);
+  CHECK(t.phase == SP211_TRACK_SENDING && !sp211_track_finished(&t));
+  CHECK(sp211_track_read_due(&t, now));                    /* first read at once */
+  sp211_track_read_ok(&t, now);
+  CHECK(!sp211_track_read_due(&t, now + SP211_TRACK_SEND_READ_EVERY - 1));
+  CHECK(sp211_track_read_due(&t, now + SP211_TRACK_SEND_READ_EVERY));
+  /* not held yet while the data comes: not the end of anything */
+  int c = sp211_track_packet(&t, &idle, now + 1);
+  CHECK((c & SP211_TRACK_CHANGED_HELD) && (c & SP211_TRACK_CHANGED_PAPER));
+  CHECK(t.phase == SP211_TRACK_SENDING && sp211_track_reasons(&t) == 0);
+  CHECK(!(sp211_track_packet(&t, &held0, now + 2) & SP211_TRACK_CHANGED_PHASE));
+  CHECK(t.held && t.seen_held && t.phase == SP211_TRACK_SENDING);
+
+  CHECK(sp211_track_sent(&t, now + 3) & SP211_TRACK_CHANGED_PHASE);
+  CHECK(t.phase == SP211_TRACK_PRINTING && !sp211_track_read_due(&t, now + 100));
+  CHECK(message_is(&t, ""));
+  /* page by page */
+  CHECK(sp211_track_packet(&t, &held1, now + 6) == SP211_TRACK_CHANGED_PRINTED);
+  CHECK(t.printed == 1 && message_is(&t, "1 page printed."));
+  CHECK(sp211_track_packet(&t, &held1, now + 10) == 0);    /* nothing new */
+  CHECK(sp211_track_packet(&t, &held2, now + 13) == SP211_TRACK_CHANGED_PRINTED);
+  CHECK(message_is(&t, "2 pages printed."));
+  CHECK(sp211_track_tick(&t, now + 15) == 0 && t.phase == SP211_TRACK_PRINTING);
+  /* released: done; its count (reset, here) is not taken */
+  c = sp211_track_packet(&t, &idle, now + 17);
+  CHECK((c & SP211_TRACK_CHANGED_PHASE) && (c & SP211_TRACK_CHANGED_HELD));
+  CHECK(t.phase == SP211_TRACK_DONE && sp211_track_finished(&t));
+  CHECK(t.printed == 2 && message_is(&t, "2 pages printed."));
+  CHECK(sp211_track_reasons(&t) == 0);
+  /* finished: nothing changes any more */
+  CHECK(sp211_track_packet(&t, &held0, now + 20) == 0 && t.phase == SP211_TRACK_DONE);
+  CHECK(sp211_track_read_failed(&t, now + 21) == 0 && t.phase == SP211_TRACK_DONE);
+}
+
+static void test_track_paper_out(void) {
+  sp211_track t;
+  sp211_status idle, held_paper, paper_out;
+  packet(&idle, 0, 0, 0);
+  packet(&held_paper, 1, 0, 0);
+  memset(&paper_out, 0, sizeof paper_out);
+  CHECK(sp211_decode_gdir(PAPER_OUT, 64, &paper_out));     /* captured, red LED */
+  time_t now = 5000;
+
+  sp211_track_start(&t, now);
+  sp211_track_packet(&t, &idle, now);
+  sp211_track_sent(&t, now + 1);
+  sp211_track_packet(&t, &held_paper, now + 4);
+  CHECK(!sp211_track_needs_paper(&t) && sp211_track_reasons(&t) == 0);
+  /* the sheet cannot be fed, about 8 s after the job */
+  int c = sp211_track_packet(&t, &paper_out, now + 9);
+  CHECK(c == SP211_TRACK_CHANGED_PAPER);
+  CHECK(sp211_track_needs_paper(&t));
+  CHECK(sp211_track_reasons(&t) == (SP211_TRACK_MEDIA_EMPTY | SP211_TRACK_MEDIA_NEEDED));
+  CHECK(message_is(&t, SP211_TRACK_MSG_NEEDS_PAPER));
+  /* held for two hours: the packets keep coming, the job is not finished */
+  for (time_t s = now + 12; s < now + 7200; s += 4) {
+    sp211_track_read_ok(&t, s);
+    CHECK(sp211_track_packet(&t, &paper_out, s) == 0);
+  }
+  CHECK(sp211_track_tick(&t, now + 7200) == 0);
+  CHECK(t.phase == SP211_TRACK_PRINTING && sp211_track_needs_paper(&t));
+  /* paper loaded, Start pressed: printing again, then released */
+  CHECK(sp211_track_packet(&t, &held_paper, now + 7204) == SP211_TRACK_CHANGED_PAPER);
+  CHECK(!sp211_track_needs_paper(&t) && sp211_track_reasons(&t) == 0 && message_is(&t, ""));
+  CHECK(t.phase == SP211_TRACK_PRINTING);
+  sp211_track_packet(&t, &idle, now + 7215);
+  CHECK(t.phase == SP211_TRACK_DONE);
+
+  /* the tray pulled out while the job prints: media-empty, and media-needed
+   * since the job waits for it; out of paper but not holding a job: only
+   * media-empty */
+  sp211_status out_idle;
+  packet(&out_idle, 0, 1, 0);
+  sp211_track_start(&t, now);
+  sp211_track_packet(&t, &out_idle, now);
+  CHECK(sp211_track_reasons(&t) == SP211_TRACK_MEDIA_EMPTY && !sp211_track_needs_paper(&t));
+  /* a job canceled or finished with no paper: media-empty stays as last seen */
+  sp211_track_sent(&t, now + 1);
+  sp211_track_packet(&t, &out_idle, now + 1 + SP211_TRACK_START_GRACE);
+  CHECK(t.phase == SP211_TRACK_DONE && sp211_track_reasons(&t) == SP211_TRACK_MEDIA_EMPTY);
+}
+
+static void test_track_short_job(void) {
+  /* printed between two packets: the printer never said it held the job */
+  sp211_track t;
+  sp211_status idle;
+  packet(&idle, 0, 0, 0);
+  time_t now = 100;
+  sp211_track_start(&t, now);
+  /* a packet before the end of the data does not count */
+  sp211_track_packet(&t, &idle, now);
+  sp211_track_sent(&t, now + 1);
+  CHECK(t.phase == SP211_TRACK_PRINTING);
+  CHECK(sp211_track_tick(&t, now + 1 + SP211_TRACK_START_GRACE) == 0);
+  CHECK(t.phase == SP211_TRACK_PRINTING);
+  /* packets saying no job: the printer may not have taken it yet */
+  sp211_track_packet(&t, &idle, now + 4);
+  sp211_track_packet(&t, &idle, now + 8);
+  CHECK(t.phase == SP211_TRACK_PRINTING);
+  sp211_track_packet(&t, &idle, now + 1 + SP211_TRACK_START_GRACE);
+  CHECK(t.phase == SP211_TRACK_DONE);
+  CHECK(message_is(&t, ""));
+}
+
+static void test_track_no_status(void) {
+  sp211_track t;
+  sp211_status held;
+  packet(&held, 1, 0, 0);
+  time_t now = 100;
+
+  /* no read endpoint: every read fails; no more reads while sending, and the
+   * job ends once sent, as before */
+  sp211_track_start(&t, now);
+  for (int i = 0; i < SP211_TRACK_MAX_FAILURES; i++) {
+    CHECK(sp211_track_read_due(&t, now + 5 * i));
+    CHECK(sp211_track_read_failed(&t, now + 5 * i) == 0);
+  }
+  CHECK(!sp211_track_read_due(&t, now + 100));
+  CHECK(t.phase == SP211_TRACK_SENDING);
+  sp211_track_sent(&t, now + 100);
+  CHECK(t.phase == SP211_TRACK_NO_STATUS && sp211_track_finished(&t));
+  CHECK(sp211_track_reasons(&t) == 0 && message_is(&t, ""));
+
+  /* reads that get nothing: no status after SP211_TRACK_SILENCE seconds */
+  sp211_track_start(&t, now);
+  sp211_track_sent(&t, now);
+  for (time_t s = now + 1; s < now + SP211_TRACK_SILENCE; s++) {
+    sp211_track_read_ok(&t, s);
+    CHECK(sp211_track_tick(&t, s) == 0);
+  }
+  CHECK(sp211_track_tick(&t, now + SP211_TRACK_SILENCE) == SP211_TRACK_CHANGED_PHASE);
+  CHECK(t.phase == SP211_TRACK_NO_STATUS);
+
+  /* the printer stops sending while it holds the job */
+  sp211_track_start(&t, now);
+  sp211_track_sent(&t, now);
+  sp211_track_packet(&t, &held, now + 3);
+  sp211_track_tick(&t, now + 3 + SP211_TRACK_SILENCE - 1);
+  CHECK(t.phase == SP211_TRACK_PRINTING);
+  sp211_track_tick(&t, now + 3 + SP211_TRACK_SILENCE);
+  CHECK(t.phase == SP211_TRACK_NO_STATUS);
+
+  /* failed reads before any packet, after the data: no status, not lost */
+  sp211_track_start(&t, now);
+  sp211_track_sent(&t, now);
+  for (int i = 0; i < SP211_TRACK_MAX_FAILURES; i++) sp211_track_read_failed(&t, now + i);
+  CHECK(t.phase == SP211_TRACK_NO_STATUS);
+}
+
+static void test_track_lost(void) {
+  sp211_track t;
+  sp211_status paper_out;
+  CHECK(sp211_decode_gdir(PAPER_OUT, 64, &paper_out));
+  time_t now = 100;
+  sp211_track_start(&t, now);
+  sp211_track_sent(&t, now);
+  sp211_track_packet(&t, &paper_out, now + 9);
+  CHECK(sp211_track_needs_paper(&t));
+  /* a read that fails now and then is not the end */
+  sp211_track_read_failed(&t, now + 10);
+  sp211_track_read_failed(&t, now + 11);
+  sp211_track_read_ok(&t, now + 12);
+  sp211_track_read_failed(&t, now + 13);
+  sp211_track_read_failed(&t, now + 14);
+  CHECK(t.phase == SP211_TRACK_PRINTING);
+  /* switched off while it held the job: lost */
+  CHECK(sp211_track_read_failed(&t, now + 15) == SP211_TRACK_CHANGED_PHASE);
+  CHECK(t.phase == SP211_TRACK_LOST && sp211_track_finished(&t));
+  CHECK(!sp211_track_needs_paper(&t) && sp211_track_reasons(&t) == 0);
+  CHECK(message_is(&t, "The printer was switched off or disconnected before it had printed the job."));
+}
+
+typedef struct {
+  sp211_track *t;
+  time_t now;
+  int changed;
+} feed_t;
+static void feed_track(const sp211_status *st, void *arg) {
+  feed_t *f = arg;
+  f->changed |= sp211_track_packet(f->t, st, f->now);
+}
+
+static void test_track_stream(void) {
+  /* packets split across reads, as the printer application reads them */
+  sp211_track t;
+  sp211_stream s = {0};
+  feed_t f = {&t, 50, 0};
+  sp211_track_start(&t, 50);
+  sp211_track_sent(&t, 50);
+  CHECK(sp211_stream_feed(&s, PAPER_OUT, 40, feed_track, &f) == 0);
+  f.now = 51;
+  CHECK(sp211_stream_feed(&s, PAPER_OUT + 40, 24, feed_track, &f) == 1);
+  CHECK(sp211_track_needs_paper(&t) && (f.changed & SP211_TRACK_CHANGED_PAPER));
+  f.changed = 0;
+  unsigned char two[128];
+  memcpy(two, PAPER_OUT, 64);
+  memcpy(two + 64, IDLE, 64);
+  f.now = 60;
+  CHECK(sp211_stream_feed(&s, two, sizeof two, feed_track, &f) == 2);
+  CHECK(t.phase == SP211_TRACK_DONE && (f.changed & SP211_TRACK_CHANGED_PHASE));
+}
+
+static void test_track_message_size(void) {
+  sp211_track t;
+  sp211_status held;
+  packet(&held, 1, 0, 12);
+  sp211_track_start(&t, 1);
+  sp211_track_packet(&t, &held, 1);
+  char small[6];
+  CHECK(!strcmp(sp211_track_message(&t, small, sizeof small), "12 pa"));
+  CHECK(sp211_track_message(&t, small, 0) == small);
+}
+
+/* The state fields that come from the tracking (docs/MQTT.md, State). */
+static void test_state_paper(void) {
+  sp211_app_status st = {.toner_percent = -1};
+  sp211_buf b = {0};
+  sp211_state_paper(&b, &st);
+  CHECK(!strcmp(sp211_buf_text(&b), ",\"paper\":\"unknown\",\"held\":false"));
+  sp211_buf_free(&b);
+  CHECK(!strcmp(sp211_state_message(&st), ""));
+
+  st.have_paper = true;
+  sp211_state_paper(&b, &st);
+  CHECK(!strcmp(sp211_buf_text(&b), ",\"paper\":\"ok\",\"held\":false"));
+  sp211_buf_free(&b);
+
+  st.paper_out = true;
+  st.job_held = true;
+  st.needs_paper = true;
+  sp211_state_paper(&b, &st);
+  CHECK(!strcmp(sp211_buf_text(&b), ",\"paper\":\"empty\",\"held\":true"));
+  sp211_buf_free(&b);
+  CHECK(!strcmp(sp211_state_message(&st), SP211_TRACK_MSG_NEEDS_PAPER));
+
+  /* pages printed: only for the job followed, once the printer said */
+  sp211_state_job_printed(&b, &st, 12);
+  CHECK(!strcmp(sp211_buf_text(&b), ",\"printed\":null"));
+  sp211_buf_free(&b);
+  st.tracked_job = 12;
+  sp211_state_job_printed(&b, &st, 12);
+  CHECK(!strcmp(sp211_buf_text(&b), ",\"printed\":null"));
+  sp211_buf_free(&b);
+  st.have_printed = true;
+  st.printed = 3;
+  sp211_state_job_printed(&b, &st, 12);
+  CHECK(!strcmp(sp211_buf_text(&b), ",\"printed\":3"));
+  sp211_buf_free(&b);
+  sp211_state_job_printed(&b, &st, 13);
+  CHECK(!strcmp(sp211_buf_text(&b), ",\"printed\":null"));
+  sp211_buf_free(&b);
+  st.tracked_job = 0;
+  sp211_state_job_printed(&b, &st, 0);
+  CHECK(!strcmp(sp211_buf_text(&b), ",\"printed\":null"));
+  sp211_buf_free(&b);
+}
+
+/* Auto power off waits for a job the printer holds. */
+static void test_power_held(void) {
+  CHECK(!sp211_power_busy(0, false, false));
+  CHECK(sp211_power_busy(1, false, false));
+  CHECK(sp211_power_busy(0, true, false));
+  CHECK(sp211_power_busy(0, false, true));
+
+  sp211_power p;
+  time_t t = 2000000;
+  sp211_power_init(&p);
+  sp211_power_set(&p, true, t);
+  /* the printer holds a job without paper for two hours: never off */
+  for (time_t s = t; s <= t + 7200; s += 60) {
+    bool busy = sp211_power_busy(0, false, true);
+    CHECK(!sp211_power_step(&p, true, busy, s) && p.on);
+    CHECK(sp211_power_off_at(&p, busy) == 0);
+  }
+  /* released: the delay starts then */
+  CHECK(!sp211_power_step(&p, true, sp211_power_busy(0, false, false), t + 7300) && p.on);
+  CHECK(sp211_power_off_at(&p, false) == t + 7300 + 15 * 60);
+  CHECK(sp211_power_step(&p, true, false, t + 7300 + 15 * 60) && !p.on);
+}
+
 int main(void) {
   from_hex(IDLE_HEX, IDLE, 64);
   from_hex(PAPER_OUT_HEX, PAPER_OUT, 64);
@@ -652,6 +975,16 @@ int main(void) {
   test_mqtt_settings_path();
   test_toner_save();
   test_raster_layout();
+  test_track_decode();
+  test_track_normal();
+  test_track_paper_out();
+  test_track_short_job();
+  test_track_no_status();
+  test_track_lost();
+  test_track_stream();
+  test_track_message_size();
+  test_state_paper();
+  test_power_held();
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

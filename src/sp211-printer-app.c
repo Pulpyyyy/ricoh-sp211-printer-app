@@ -12,8 +12,15 @@
  * toner-low, toner-empty, offline (the queue is then stopped until the
  * printer answers again), the printer's own page counter, published as
  * printer-impressions-completed, and its firmware version, published first
- * in printer-firmware-string-version. Out-of-paper is only sent by the
- * printer during a job and is not read yet.
+ * in printer-firmware-string-version.
+ *
+ * During a job and after its data is sent, the status packets that the
+ * printer sends on its bulk IN endpoint are read (src/sp211_track.h): out of
+ * paper (media-empty, and media-needed while the job waits for paper), the
+ * pages the printer has finished, and the end of the job. A job is only
+ * completed once the printer has released it, so that a job the printer
+ * holds (no paper, red LED) stays "processing" and auto power off waits for
+ * it. Nothing is sent to the printer for this. Not tried on the printer yet.
  *
  * Toner save (the encoder halves the ink values) is a setting of the printer,
  * the vendor option "toner-save", off by default: a checkbox in the web
@@ -52,6 +59,7 @@
 #include "sp211_config.h"
 #include "sp211_mqtt.h"
 #include "sp211_status.h"
+#include "sp211_track.h"
 #include "sp211_usb.h"
 #include "sp211_usbdev.h"
 
@@ -121,6 +129,19 @@ bool sp211_app_set_toner_save(pappl_printer_t *printer, bool on) {
 
 /* ---- one job ------------------------------------------------------------ */
 
+/* A job followed on the printer through its status packets. */
+typedef struct {
+  sp211_track t;
+  sp211_stream s;      /* status packets split across reads */
+  int changed;         /* SP211_TRACK_CHANGED_* not published yet */
+  bool said_paper_out; /* "out of paper" was logged */
+  time_t now;
+} follow_t;
+
+static void follow_start(pappl_job_t *job, follow_t *f);
+static void follow_poll(pappl_job_t *job, pappl_device_t *device, follow_t *f);
+static bool follow_to_end(pappl_job_t *job, pappl_device_t *device, follow_t *f);
+
 typedef struct {
   lilo2_buf out;       /* encoded data not yet sent to the printer */
   lilo2_job hdr;       /* the job header; it goes out with the first page,
@@ -138,6 +159,7 @@ typedef struct {
   unsigned char *ink;  /* the printed line being made: 8-bit ink values (255 = black) */
   unsigned char *row;  /* one raster line of the imageable area, as ink values */
   int toner_save;      /* chosen when the job starts, the same for all its pages */
+  follow_t follow;     /* the job on the printer */
 } job_data_t;
 
 /* Data goes to the printer in pieces smaller than PAPPL's device write buffer
@@ -204,6 +226,7 @@ static bool sp211_rstartjob(pappl_job_t *job, pappl_pr_options_t *options,
   struct tm lt;
   localtime_r(&t, &lt);
   hdr->ctime = (uint32_t)(t + lt.tm_gmtoff); /* the printer shows local time */
+  follow_start(job, &jd->follow);
   return true;
 }
 
@@ -358,7 +381,9 @@ static bool sp211_rendpage(pappl_job_t *job, pappl_pr_options_t *options,
   memset(jd->ink, 0, jd->w);
   while (jd->lines < jd->h) put_ink(jd); /* the encoder needs every line of the page */
   lilo2_page_end(&jd->pg);
-  return send_out(device, jd);
+  if (!send_out(device, jd)) return false;
+  follow_poll(job, device, &jd->follow); /* between pages, every few seconds */
+  return true;
 }
 
 static bool sp211_rendjob(pappl_job_t *job, pappl_pr_options_t *options,
@@ -369,6 +394,8 @@ static bool sp211_rendjob(pappl_job_t *job, pappl_pr_options_t *options,
   write_job_header(jd); /* a job without pages */
   lilo2_job_end(&jd->out);
   bool ok = send_out(device, jd);
+  /* completed only once the printer has released the job */
+  ok = follow_to_end(job, ok ? device : NULL, &jd->follow) && ok;
   free_job_data(job, jd);
   return ok;
 }
@@ -385,16 +412,23 @@ static bool sp211_printfile(pappl_job_t *job, pappl_pr_options_t *options,
   FILE *f = fopen(papplJobGetFilename(job), "rb");
   if (!f) return false;
   unsigned char *buf = malloc(COPY_BUFFER);
-  if (!buf) {
+  follow_t *follow = calloc(1, sizeof *follow);
+  if (!buf || !follow) {
+    free(buf);
+    free(follow);
     fclose(f);
     return false;
   }
+  follow_start(job, follow);
   size_t n;
   bool ok = true;
   while (ok && (n = fread(buf, 1, COPY_BUFFER, f)) > 0)
     ok = papplDeviceWrite(device, buf, n) == (ssize_t)n;
   free(buf);
   fclose(f);
+  /* completed only once the printer has released the job */
+  ok = follow_to_end(job, ok ? device : NULL, follow) && ok;
+  free(follow);
   return ok;
 }
 
@@ -425,6 +459,151 @@ void sp211_app_poll_soon(void) {
   pthread_mutex_lock(&status_lock);
   poll_until = time(NULL) + POLL_SOON_SECONDS;
   pthread_mutex_unlock(&status_lock);
+}
+
+/* ---- the job on the printer ----------------------------------------------
+ * The printer sends a status packet every 3.5 s while its bulk IN endpoint is
+ * read: between the pages of a job (every SP211_TRACK_SEND_READ_EVERY s) and
+ * after its last byte, until the printer has released the job. Each read
+ * waits about one second (src/sp211_usbdev.c). Only reads: nothing is sent.
+ * A printer that sends nothing (no read endpoint) finishes its jobs once
+ * their data is sent, as before. Not tried on the printer yet. */
+
+#define FOLLOW_READ 512 /* bytes per read: up to 8 packets */
+
+static void follow_packet(const sp211_status *st, void *data) {
+  follow_t *f = data;
+  f->changed |= sp211_track_packet(&f->t, st, f->now);
+}
+
+/* One read of the status endpoint, about one second at most. */
+static void follow_read(pappl_device_t *device, follow_t *f) {
+  unsigned char buf[FOLLOW_READ];
+  ssize_t n = papplDeviceRead(device, buf, sizeof buf);
+  f->now = time(NULL);
+  if (n < 0) {
+    f->changed |= sp211_track_read_failed(&f->t, f->now);
+    return;
+  }
+  sp211_track_read_ok(&f->t, f->now);
+  if (n > 0) sp211_stream_feed(&f->s, buf, (size_t)n, follow_packet, f);
+  f->changed |= sp211_track_tick(&f->t, f->now);
+}
+
+/* Publishes what the packets said: printer-state-reasons, job-state-message,
+ * the log, and the state shared with MQTT. ended: the job's tracking is over
+ * (finished, canceled, or its data could not be sent). */
+static void follow_publish(pappl_job_t *job, follow_t *f, bool ended) {
+  pappl_printer_t *printer = papplJobGetPrinter(job);
+  const sp211_track *t = &f->t;
+  int changed = f->changed;
+  f->changed = 0;
+
+  int moved = SP211_TRACK_CHANGED_PAPER | SP211_TRACK_CHANGED_HELD | SP211_TRACK_CHANGED_PHASE;
+  if ((t->have_status || t->phase == SP211_TRACK_LOST) && ((changed & moved) || ended)) {
+    /* media-needed only while the job is followed; media-empty as the last
+     * packet said; both unknown once the printer is gone */
+    unsigned r = ended ? sp211_track_reasons(t) & ~SP211_TRACK_MEDIA_NEEDED : sp211_track_reasons(t);
+    pappl_preason_t add = PAPPL_PREASON_NONE;
+    if (r & SP211_TRACK_MEDIA_EMPTY) add |= PAPPL_PREASON_MEDIA_EMPTY;
+    if (r & SP211_TRACK_MEDIA_NEEDED) add |= PAPPL_PREASON_MEDIA_NEEDED;
+    papplPrinterSetReasons(printer, add, (PAPPL_PREASON_MEDIA_EMPTY | PAPPL_PREASON_MEDIA_NEEDED) & ~add);
+  }
+  if (changed || ended) {
+    char msg[160];
+    papplJobSetMessage(job, "%s", sp211_track_message(t, msg, sizeof msg));
+  }
+
+  if ((changed & SP211_TRACK_CHANGED_PAPER) && t->have_status) {
+    if (t->paper_out && !f->said_paper_out) {
+      papplLogJob(job, PAPPL_LOGLEVEL_WARN,
+                  "The printer is out of paper: load paper in tray 1, then press the Start key.");
+      f->said_paper_out = true;
+    } else if (!t->paper_out && f->said_paper_out) {
+      papplLogJob(job, PAPPL_LOGLEVEL_INFO, "The printer has paper again.");
+      f->said_paper_out = false;
+    }
+  }
+  if ((changed & SP211_TRACK_CHANGED_PRINTED) && t->printed)
+    papplLogJob(job, PAPPL_LOGLEVEL_INFO, "The printer has printed %u page%s.", (unsigned)t->printed,
+                t->printed == 1 ? "" : "s");
+  if (changed & SP211_TRACK_CHANGED_PHASE) {
+    if (t->phase == SP211_TRACK_PRINTING)
+      papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Data sent; waiting for the printer to finish the job.");
+    else if (t->phase == SP211_TRACK_DONE)
+      papplLogJob(job, PAPPL_LOGLEVEL_INFO, "The printer has finished the job.");
+    else if (t->phase == SP211_TRACK_NO_STATUS)
+      papplLogJob(job, PAPPL_LOGLEVEL_WARN,
+                  "The printer sent no status; the job is taken as printed once sent.");
+    else if (t->phase == SP211_TRACK_LOST)
+      papplLogJob(job, PAPPL_LOGLEVEL_ERROR,
+                  "The printer was switched off or disconnected while it held the job; the job is lost.");
+  }
+
+  bool following = !ended && !sp211_track_finished(t);
+  pthread_mutex_lock(&status_lock);
+  if (t->phase == SP211_TRACK_LOST) {
+    app_status.have_paper = false;
+  } else if (t->have_status) {
+    app_status.have_paper = true;
+    app_status.paper_out = t->paper_out;
+  }
+  app_status.job_held = following && t->have_status && t->held;
+  app_status.needs_paper = following && sp211_track_needs_paper(t);
+  app_status.tracked_job = following ? papplJobGetID(job) : 0;
+  app_status.have_printed = following && t->printed;
+  app_status.printed = following ? t->printed : 0;
+  pthread_mutex_unlock(&status_lock);
+}
+
+static void follow_start(pappl_job_t *job, follow_t *f) {
+  memset(f, 0, sizeof *f);
+  sp211_track_start(&f->t, time(NULL));
+  follow_publish(job, f, false);
+}
+
+/* While the job's data is sent: one read every few seconds. */
+static void follow_poll(pappl_job_t *job, pappl_device_t *device, follow_t *f) {
+  if (!sp211_track_read_due(&f->t, time(NULL))) return;
+  follow_read(device, f);
+  follow_publish(job, f, false);
+}
+
+static void sleep_seconds(int s) {
+  struct timespec ts = {s, 0};
+  nanosleep(&ts, NULL);
+}
+
+/* After the last byte: reads the printer until it has released the job, it
+ * goes away, the job is canceled or the application stops. device NULL: the
+ * data could not be sent, nothing to wait for. Returns false when the printer
+ * lost the job (switched off while it held it). */
+static bool follow_to_end(pappl_job_t *job, pappl_device_t *device, follow_t *f) {
+  pappl_system_t *system = papplPrinterGetSystem(papplJobGetPrinter(job));
+  if (device) {
+    papplDeviceFlush(device); /* the end of the job, still in PAPPL's buffer */
+    f->changed |= sp211_track_sent(&f->t, time(NULL));
+    follow_publish(job, f, false);
+  }
+  while (device && !sp211_track_finished(&f->t)) {
+    if (papplJobIsCanceled(job)) {
+      if (f->t.held)
+        papplLogJob(job, PAPPL_LOGLEVEL_WARN,
+                    "Canceled while the printer holds the job: it keeps it until its Start key is "
+                    "pressed or it is switched off.");
+      break;
+    }
+    if (!papplSystemIsRunning(system)) {
+      papplLogJob(job, PAPPL_LOGLEVEL_WARN, "Stopping while the printer holds the job.");
+      break;
+    }
+    follow_read(device, f);
+    follow_publish(job, f, false);
+    if (f->t.failures) sleep_seconds(1); /* a failed read returns at once */
+  }
+  bool lost = f->t.phase == SP211_TRACK_LOST;
+  follow_publish(job, f, true);
+  return !lost;
 }
 
 static void set_toner(pappl_printer_t *printer, int level) {
@@ -461,8 +640,10 @@ static status_result_t update_status(pappl_printer_t *printer, bool force) {
   if (!sp211_usb_read_counters(papplPrinterGetDeviceURI(printer), misfeeds_due, &c)) {
     /* switched off, unplugged, or no permission on the USB device */
     app_status.online = false;
+    app_status.have_paper = false; /* known again at the next job */
     offline_reads++;
-    papplPrinterSetReasons(printer, PAPPL_PREASON_OFFLINE, PAPPL_PREASON_NONE);
+    papplPrinterSetReasons(printer, PAPPL_PREASON_OFFLINE,
+                           PAPPL_PREASON_MEDIA_EMPTY | PAPPL_PREASON_MEDIA_NEEDED);
     pthread_mutex_unlock(&status_lock);
     return STATUS_OFFLINE;
   }
