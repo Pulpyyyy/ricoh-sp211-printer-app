@@ -335,8 +335,9 @@ static bool sp211_rwriteline(pappl_job_t *job, pappl_pr_options_t *options,
 
   const cups_page_header2_t *hd = &options->header;
   const sp211_raster_layout *l = &jd->layout;
-  unsigned bpp = hd->cupsBitsPerPixel;
-  /* white-is-high spaces (sGray, W) store paper as 255 or as a set bit */
+  /* 8 bits or more: the header never says 1 bit (see driver_cb()) */
+  unsigned step = hd->cupsBitsPerPixel / 8; /* bytes per pixel */
+  /* white-is-high spaces (sGray, W) store paper as 255 */
   int white_high = hd->cupsColorSpace == CUPS_CSPACE_SW || hd->cupsColorSpace == CUPS_CSPACE_W;
   unsigned r = y - jd->y0;               /* raster line in the imageable area */
   unsigned at = r * l->repeat / l->merge; /* the first printed line it makes */
@@ -353,13 +354,9 @@ static bool sp211_rwriteline(pappl_job_t *job, pappl_pr_options_t *options,
   }
 
   for (unsigned x = 0; x < jd->w; x++) {
-    unsigned sx = x + jd->x0, v;
+    unsigned sx = x + jd->x0;
     if (sx >= hd->cupsWidth) { jd->row[x] = 0; continue; }
-    if (bpp == 1) {
-      v = (line[sx >> 3] >> (7 - (sx & 7)) & 1) ? 255 : 0;
-    } else {
-      v = line[sx * (bpp / 8)];
-    }
+    unsigned v = line[sx * step];
     jd->row[x] = (unsigned char)(white_high ? 255 - v : v);
   }
 
@@ -1021,9 +1018,13 @@ static bool driver_cb(pappl_system_t *system, const char *driver_name, const cha
   data->content_default = PAPPL_CONTENT_AUTO;
   data->quality_default = IPP_QUALITY_NORMAL;
   data->scaling_default = PAPPL_SCALING_AUTO;
-  /* Gray in, so that the encoder dithers exactly like Ricoh's driver. */
-  data->raster_types = PAPPL_PWG_RASTER_TYPE_BLACK_1 | PAPPL_PWG_RASTER_TYPE_SGRAY_8;
-  data->force_raster_type = PAPPL_PWG_RASTER_TYPE_SGRAY_8;
+  /* Gray in, so that the encoder dithers exactly like Ricoh's driver.
+   * No 1-bit type (black_1): for such a page, PAPPL 1.3.1 and 1.4.13
+   * (_papplJobProcessRaster()) keep their own 8-bit header in the options
+   * instead of the page's, and pass the packed lines through unconverted. The
+   * callbacks get neither the width, the resolution nor the color space of the
+   * page, nor any sign that it has 1 bit: they cannot read it. */
+  data->raster_types = PAPPL_PWG_RASTER_TYPE_SGRAY_8;
 
   data->duplex = PAPPL_DUPLEX_NONE; /* manual duplex: not in this version */
   data->sides_supported = PAPPL_SIDES_ONE_SIDED;

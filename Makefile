@@ -78,6 +78,7 @@ test: build/test_status build/test_encoder build/lilo2check
 	./build/test_status
 	python3 tests/test_gdi_status.py
 	python3 tests/test_encoder.py
+	python3 tests/test_raster_types.py
 
 # Only after an intended change of the encoder's output.
 references: build/test_encoder build/lilo2check
