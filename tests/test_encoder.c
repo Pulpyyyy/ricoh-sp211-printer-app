@@ -5,7 +5,9 @@
  *   test_encoder DIR
  *
  * draws synthetic pages and writes, for each of them, without and then with
- * toner save (NAME then ends in "-save"),
+ * toner save (NAME then ends in "-save"), then once more at 1200x600 dpi
+ * (NAME ends in "-1200": the same drawing on a sheet twice as many dots
+ * wide, the "hires" flag of the job header set),
  *   DIR/NAME.prn   a one-page job, set up as sp211-printer-app sets it up
  *   DIR/NAME.pbm   the dots the printer must get, in the layout of lilo2check
  *
@@ -21,19 +23,22 @@
 #include "dither_matrix.h"
 #include "lilo2.h"
 
-#define MARGIN_PX 100 /* as in sp211-printer-app.c */
+/* 12 pt margins, as in sp211-printer-app.c: pixels at 600 and 1200 dpi */
+#define MARGIN_PX 100
+#define MARGIN_PX_HIRES 200
 
-/* a sheet at 600 dpi */
+/* a sheet at 600 dpi, and its width at 1200 dpi */
 typedef struct {
   const char *name;             /* PPD keyword */
   const char *prefix;           /* in file names */
   unsigned raster_w, raster_h;  /* whole sheet, pixels */
+  unsigned raster_w_hires;      /* whole sheet at 1200x600 dpi, pixels across */
   unsigned w_pt, h_pt;
 } paper_t;
 
 static const paper_t papers[] = {
-  {"A4", "a4", 4960, 7016, 595, 841},
-  {"Letter", "letter", 5100, 6600, 612, 792},
+  {"A4", "a4", 4960, 7016, 9921, 595, 841},
+  {"Letter", "letter", 5100, 6600, 10200, 612, 792},
 };
 
 /* imageable area, 8-bit ink values (0 = white, 255 = black) */
@@ -144,13 +149,14 @@ static int write_expected(FILE *f, const canvas_t *c, int toner_save) {
 }
 
 static int write_job(FILE *f, const canvas_t *c, const paper_t *paper,
-                     int toner_save) {
+                     int toner_save, int hires) {
   lilo2_buf out = {0};
 
   /* nothing here depends on the clock or on the user running the test */
   lilo2_job job = {0};
   job.copies = 1;
   job.toner_save = toner_save;
+  job.hires = hires;
   job.ctime = 1700000000;
   job.title = "encoder test";
   job.user = "test";
@@ -188,32 +194,37 @@ int main(int argc, char *argv[]) {
   }
   for (size_t p = 0; p < COUNT(papers); p++) {
     for (size_t n = 0; n < COUNT(pages); n++) {
-      canvas_t c;
-      c.w = papers[p].raster_w - 2 * MARGIN_PX;
-      c.h = papers[p].raster_h - 2 * MARGIN_PX;
-      c.ink = calloc(c.w, c.h);
-      if (!c.ink) {
-        fputs("out of memory\n", stderr);
-        return 1;
-      }
-      pages[n].draw(&c);
-
-      for (int save = 0; save <= 1; save++) {
-        char name[32];
-        snprintf(name, sizeof name, "%s%s", pages[n].name, save ? "-save" : "");
-        FILE *prn = create(argv[1], papers[p].prefix, name, "prn");
-        FILE *pbm = create(argv[1], papers[p].prefix, name, "pbm");
-        int ok = prn && pbm && write_job(prn, &c, &papers[p], save) &&
-                 write_expected(pbm, &c, save);
-        if (prn && fclose(prn)) ok = 0;
-        if (pbm && fclose(pbm)) ok = 0;
-        if (!ok) {
-          fprintf(stderr, "cannot write page %s-%s\n", papers[p].prefix, name);
-          free(c.ink);
+      for (int hires = 0; hires <= 1; hires++) {
+        canvas_t c;
+        c.w = hires ? papers[p].raster_w_hires - 2 * MARGIN_PX_HIRES
+                    : papers[p].raster_w - 2 * MARGIN_PX;
+        c.h = papers[p].raster_h - 2 * MARGIN_PX;
+        c.ink = calloc(c.w, c.h);
+        if (!c.ink) {
+          fputs("out of memory\n", stderr);
           return 1;
         }
+        pages[n].draw(&c);
+
+        /* toner save is tested at 600 dpi only */
+        for (int save = 0; save <= !hires; save++) {
+          char name[32];
+          snprintf(name, sizeof name, "%s%s%s", pages[n].name, save ? "-save" : "",
+                   hires ? "-1200" : "");
+          FILE *prn = create(argv[1], papers[p].prefix, name, "prn");
+          FILE *pbm = create(argv[1], papers[p].prefix, name, "pbm");
+          int ok = prn && pbm && write_job(prn, &c, &papers[p], save, hires) &&
+                   write_expected(pbm, &c, save);
+          if (prn && fclose(prn)) ok = 0;
+          if (pbm && fclose(pbm)) ok = 0;
+          if (!ok) {
+            fprintf(stderr, "cannot write page %s-%s\n", papers[p].prefix, name);
+            free(c.ink);
+            return 1;
+          }
+        }
+        free(c.ink);
       }
-      free(c.ink);
     }
   }
   return 0;

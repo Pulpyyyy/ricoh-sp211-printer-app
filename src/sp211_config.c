@@ -47,6 +47,16 @@ int sp211_toner_save(int print_quality, const char *job_value, int printer_defau
   return v < 0 ? printer_default != 0 : v;
 }
 
+int sp211_raster_layout_for(unsigned xres, unsigned yres, sp211_raster_layout *l) {
+  if ((xres != 600 && xres != 1200) || (yres != 300 && yres != 600 && yres != 1200)) return 0;
+  l->hires = xres == 1200;
+  l->margin_x = SP211_MARGIN_PT * xres / 72;
+  l->margin_y = SP211_MARGIN_PT * yres / 72;
+  l->repeat = yres == 300 ? 2 : 1;
+  l->merge = yres == 1200 ? 2 : 1;
+  return 1;
+}
+
 void sp211_mqtt_settings_path(const char *state_file, const char *spool_dir, char *out,
                               size_t size) {
   static const char name[] = "sp211-mqtt.conf";

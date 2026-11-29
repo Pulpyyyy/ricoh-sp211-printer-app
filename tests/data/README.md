@@ -3,11 +3,13 @@
 `make test` draws six synthetic pages (`tests/test_encoder.c`: text and
 lines, gray, heavy page; A4 and Letter), encodes each of them with
 `src/lilo2.c` as the application does, without and then with toner save
-(`NAME-save`), and checks the twelve streams (`tests/test_encoder.py`):
+(`NAME-save`), then at 1200x600 dpi (`NAME-1200`: the same drawing on a sheet
+twice as many dots wide), and checks the eighteen streams
+(`tests/test_encoder.py`):
 
 - `build/lilo2check` finds the stream well formed, with the right paper, size
   and number of bands;
-- the job header says whether toner is saved;
+- the job header says whether toner is saved, and the resolution;
 - the share of black dots and every dot it decodes are the expected ones;
 - the stream is, byte for byte, the reference one.
 
@@ -30,7 +32,7 @@ byte-for-byte comparison is skipped, and still succeeds.
 A line of `lilo2.sha256` may hold `pending` in place of the SHA-256:
 
 ```
-pending  a4-text-save.prn
+pending  a4-text-1200.prn
 ```
 
 It is for a new test page whose reference cannot be written where the page is
@@ -39,7 +41,7 @@ page, then prints a warning and the line that the build gives, and does not
 fail for it. Every other line is compared as usual, and a page with no line at
 all fails.
 
-The toner save pages (`*-save`) are pending. To write their references, take
+The 1200x600 dpi pages (`*-1200`) are pending. To write their references, take
 the lines that a build prints under "byte-for-byte comparison SKIPPED" and put
 each one in place of its `pending` line:
 

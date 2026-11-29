@@ -7,7 +7,8 @@ decoded by build/lilo2check, which must find the right page: size, bands,
 share of black dots, and the very dots expected. The stream must also be, byte
 for byte, the one whose SHA-256 is in tests/data/lilo2.sha256.
 
-Each page is encoded without and with toner save (NAME-save). A reference may
+Each page is encoded without and with toner save (NAME-save), and at 1200x600
+dpi (NAME-1200, twice as many dots across). A reference may
 be "pending" instead of a SHA-256, for a page whose reference is not written
 yet: the page is checked as the others and its SHA-256 is printed, but not
 compared.
@@ -27,10 +28,11 @@ BUILD = os.path.join(TOP, "build")
 OUT = os.path.join(BUILD, "encoder")
 REFERENCES = os.path.join(TOP, "tests", "data", "lilo2.sha256")
 
-# paper -> paper code, width and height in dots, bands of 256 lines
+# paper -> paper code, width in dots at 600 and at 1200x600 dpi, height in
+# dots, bands of 256 lines
 PAPERS = {
-    "a4": (9, 4864, 6816, 27),
-    "letter": (1, 4992, 6400, 25),
+    "a4": (9, 4864, 9600, 6816, 27),
+    "letter": (1, 4992, 9856, 6400, 25),
 }
 # page -> lowest and highest plausible share of black dots, in percent
 PAGES = {
@@ -40,10 +42,17 @@ PAGES = {
     "text-save": (5.0, 11.0),
     "gray-save": (25.0, 35.0),
     "heavy-save": (25.0, 35.0),
+    "text-1200": (5.0, 20.0),
+    "gray-1200": (40.0, 55.0),
+    "heavy-1200": (40.0, 55.0),
 }
 CASES = [f"{paper}-{page}" for paper in PAPERS for page in PAGES]
-# byte of the job header (GDIJ, at the start of the stream) for toner save
+# bytes of the job header (GDIJ, at the start of the stream): toner save, and
+# resolution (1: 600x600 dpi, 2: 1200x600 dpi)
 GDIJ_TONER_SAVE = 12
+GDIJ_RESOLUTION = 32
+# number of set bits of each byte value
+POPCOUNT = bytes(bin(v).count("1") for v in range(256))
 
 REPORT = re.compile(
     r"page 1: paper (\d+) tray (\d+) media (\d+), (\d+)x(\d+) dots, "
@@ -62,13 +71,16 @@ def read(path):
 def black_dots(pbm):
     """Number of black dots in a binary PBM (P4) image."""
     data = pbm.split(b"\n", 2)[2]
-    return bin(int.from_bytes(data, "big")).count("1")
+    return sum(data.translate(POPCOUNT))
 
 
 def check_page(name):
     """Decodes one stream, checks the page, returns the stream's SHA-256."""
     paper, page = name.split("-", 1)
-    code, width, height, bands = PAPERS[paper]
+    code, width, width_hires, height, bands = PAPERS[paper]
+    hires = page.endswith("-1200")
+    if hires:
+        width = width_hires
     low, high = PAGES[page]
     base = os.path.join(OUT, name)
 
@@ -88,10 +100,15 @@ def check_page(name):
         raise Failure("paper, tray, media, width, height, bands read, bands "
                       f"announced, lines: got {got}, expected {want}")
 
+    stream = read(base + ".prn")
     saves = int(page.endswith("-save"))
-    flag = read(base + ".prn")[GDIJ_TONER_SAVE]
+    flag = stream[GDIJ_TONER_SAVE]
     if flag != saves:
         raise Failure(f"toner save in the job header: {flag}, expected {saves}")
+    resolution = 2 if hires else 1
+    if stream[GDIJ_RESOLUTION] != resolution:
+        raise Failure(f"resolution in the job header: {stream[GDIJ_RESOLUTION]}, "
+                      f"expected {resolution}")
 
     expected = read(base + ".pbm")
     share = 100.0 * black_dots(expected) / (width * height)
@@ -107,7 +124,7 @@ def check_page(name):
     os.remove(decoded)
     os.remove(base + ".pbm")
 
-    return hashlib.sha256(read(base + ".prn")).hexdigest()
+    return hashlib.sha256(stream).hexdigest()
 
 
 def read_references():
