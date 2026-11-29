@@ -33,8 +33,9 @@
  *
  * A page is printed at 1200x600 dpi (the encoder's "hires" mode) when its
  * raster has 1200 dots per inch across, at 600x600 dpi otherwise; rasters of
- * 300 and 1200 lines per inch are brought to the printer's 600. Only 600x600
- * is offered to clients for now (see driver_cb()). Not tried on paper yet.
+ * 300 and 1200 lines per inch are brought to the printer's 600. Clients are
+ * offered 600x600 (draft and normal) and 1200x1200 (high), see driver_cb().
+ * Not tried on paper yet.
  *
  * With MQTT_HOST set, the printer is also published to Home Assistant over
  * MQTT, with a power switch that a plug can follow (src/sp211_mqtt.c).
@@ -78,7 +79,6 @@
 /* 12 pt margins on every side, as in the original CUPS driver, in hundredths
  * of mm (SP211_MARGIN_PT, in raster pixels: sp211_raster_layout_for()) */
 #define MARGIN_HMM 423
-#define RESOLUTION 600 /* the only resolution offered: see driver_cb() */
 
 typedef struct {
   const char *ipp; /* IPP keyword */
@@ -1027,21 +1027,20 @@ static bool driver_cb(pappl_system_t *system, const char *driver_name, const cha
   data->sides_default = PAPPL_SIDES_ONE_SIDED;
 
   /* The pages are printed at 600x600 or 1200x600 dpi, whatever the raster
-   * received (sp211_raster_layout_for()), but only 600x600 is offered. With
-   * PAPPL 1.3.1 and 1.4.13, adding 1200x600 here would:
-   *   - give it to print-quality=normal too when PAPPL picks the resolution
-   *     itself (documents it renders, sent without printer-resolution): it
-   *     takes entry num/2 for normal, the last one for high
-   *     (papplJobCreatePrintOptions());
-   *   - announce RS600-1200 in urf-supported, made from the x values only,
-   *     so that AirPrint clients would send 1200x1200, and CUPS clients too
-   *     for high quality (they read urf-supported first, see ppd-cache.c);
-   *   - distort the JPEG and PNG images that PAPPL renders itself: their
-   *     fit and fill scaling ignores the ratio of the two resolutions.
+   * received (sp211_raster_layout_for()). Offered to clients: 600x600,
+   * 600x600 and 1200x1200, for draft, normal and high (sp211_resolutions).
+   *   - 1200x600 itself is not offered: PAPPL builds urf-supported from the
+   *     dots across only, and its fit and fill scaling of the JPEG and PNG
+   *     images it renders ignores the ratio of two different resolutions;
+   *   - urf-supported is made from the last two entries: RS600-1200. CUPS
+   *     clients read it first (ppd-cache.c) and send 600x300 for draft,
+   *     600x600 for normal and 1200x1200 for high.
    * See "Resolution" in README.md. */
-  data->num_resolution = 1;
-  data->x_resolution[0] = data->y_resolution[0] = RESOLUTION;
-  data->x_default = data->y_default = RESOLUTION;
+  data->num_resolution = SP211_NUM_RESOLUTIONS;
+  for (int i = 0; i < SP211_NUM_RESOLUTIONS; i++)
+    data->x_resolution[i] = data->y_resolution[i] = sp211_resolutions[i];
+  /* the default is the one of normal quality */
+  data->x_default = data->y_default = sp211_resolutions[SP211_NUM_RESOLUTIONS / 2];
 
   data->left_right = MARGIN_HMM;
   data->bottom_top = MARGIN_HMM;

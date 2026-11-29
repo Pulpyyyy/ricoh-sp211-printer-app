@@ -11,7 +11,7 @@ Each page is encoded without and with toner save (NAME-save), and at 1200x600
 dpi (NAME-1200, twice as many dots across). A reference may
 be "pending" instead of a SHA-256, for a page whose reference is not written
 yet: the page is checked as the others and its SHA-256 is printed, but not
-compared.
+compared. Lines of lilo2.sha256 that start with "#" are comments.
 
     make test          check
     make references    write tests/data/lilo2.sha256 (see tests/data/README.md)
@@ -132,7 +132,7 @@ def read_references():
     references = {}
     with open(REFERENCES, encoding="ascii") as f:
         for line in f:
-            if line.strip():
+            if line.strip() and not line.startswith("#"):
                 digest, name = line.split()
                 references[name.removesuffix(".prn")] = digest
     return references
