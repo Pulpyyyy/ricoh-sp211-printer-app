@@ -14,6 +14,10 @@
  * it. Only reads: nothing is ever sent to the printer for this (no "GDIC"
  * command, no "@SDC_SET").
  *
+ * Times are seconds of a clock that does not jump (CLOCK_MONOTONIC in the
+ * printer application): a clock set by NTP while a job is followed must not
+ * end it.
+ *
  * No PAPPL, no libusb: tested in tests/test_status.c.
  */
 #ifndef SP211_TRACK_H
@@ -31,7 +35,10 @@
  * none after this has printed it. */
 #define SP211_TRACK_START_GRACE 20
 /* Seconds without any packet after which the printer is taken as sending no
- * status: the job is then finished as soon as its data is sent, as before. */
+ * status: the job is then finished as soon as its data is sent, as before.
+ * Not once the last packet said the printer holds the job: the job then
+ * waits, however long it takes, for a packet that releases it, the printer
+ * to go away, a cancel or the end of the service (sp211_track_silent()). */
 #define SP211_TRACK_SILENCE 30
 /* Consecutive failed reads that end the tracking (the caller waits about one
  * second after each failed read). */
@@ -44,7 +51,8 @@ typedef enum {
   SP211_TRACK_PRINTING,  /* all sent; the printer has not released the job yet */
   SP211_TRACK_DONE,      /* the printer released the job: it is printed */
   SP211_TRACK_NO_STATUS, /* the printer sent no status: finished once sent, as before */
-  SP211_TRACK_LOST       /* the printer stopped answering while it held the job */
+  SP211_TRACK_LOST,      /* the printer stopped answering while it held the job */
+  SP211_TRACK_STOPPED    /* the service stopped before the printer released the job */
 } sp211_track_phase;
 
 typedef struct {
@@ -57,6 +65,7 @@ typedef struct {
                        * said the printer holds it */
   unsigned packets_since_sent; /* packets read after the end of the data */
   int failures;       /* consecutive failed reads */
+  bool have_read;     /* a read was made: last_read is set */
   time_t started, sent_at, last_packet, last_read;
 } sp211_track;
 
@@ -85,12 +94,24 @@ int sp211_track_read_failed(sp211_track *t, time_t now);
 /* Time passes without any packet. Returns SP211_TRACK_CHANGED_*. */
 int sp211_track_tick(sp211_track *t, time_t now);
 
-/* True when the tracking is over (DONE, NO_STATUS or LOST). */
+/* The service is stopping: the tracking ends before the printer has released
+ * the job, which the printer may still print. Returns SP211_TRACK_CHANGED_*. */
+int sp211_track_stop(sp211_track *t);
+
+/* True when the tracking is over (DONE, NO_STATUS, LOST or STOPPED). */
 bool sp211_track_finished(const sp211_track *t);
+
+/* True when the job ended without the printer releasing it (LOST or
+ * STOPPED): the job is then aborted, never completed. */
+bool sp211_track_failed(const sp211_track *t);
 
 /* True while the job's data is sent and a read is due (every
  * SP211_TRACK_SEND_READ_EVERY seconds, not after reads that failed). */
 bool sp211_track_read_due(const sp211_track *t, time_t now);
+
+/* True when the last packet said the printer holds the job and nothing came
+ * for SP211_TRACK_SILENCE seconds since: the job goes on waiting. */
+bool sp211_track_silent(const sp211_track *t, time_t now);
 
 /* The printer holds the job because it has no paper: load paper, then press
  * the Start key. */
@@ -107,6 +128,9 @@ unsigned sp211_track_reasons(const sp211_track *t);
  * printer's message over MQTT: */
 #define SP211_TRACK_MSG_NEEDS_PAPER \
   "Out of paper: load paper in tray 1, then press the Start key on the printer."
+/* ...and this one when the service stopped while the job was followed: */
+#define SP211_TRACK_MSG_STOPPED \
+  "The service stopped before the printer had finished the job; the printer may still print it."
 const char *sp211_track_message(const sp211_track *t, char *buf, size_t size);
 
 #endif

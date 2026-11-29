@@ -12,6 +12,7 @@
 #include "sp211_config.h"
 #include "sp211_json.h"
 #include "sp211_power.h"
+#include "sp211_restart.h"
 #include "sp211_state.h"
 #include "sp211_status.h"
 #include "sp211_track.h"
@@ -809,14 +810,36 @@ static void test_track_no_status(void) {
   CHECK(sp211_track_tick(&t, now + SP211_TRACK_SILENCE) == SP211_TRACK_CHANGED_PHASE);
   CHECK(t.phase == SP211_TRACK_NO_STATUS);
 
-  /* the printer stops sending while it holds the job */
+  /* the printer stops sending while it holds the job: the job goes on
+   * waiting, however long; it is never taken as printed */
   sp211_track_start(&t, now);
   sp211_track_sent(&t, now);
   sp211_track_packet(&t, &held, now + 3);
-  sp211_track_tick(&t, now + 3 + SP211_TRACK_SILENCE - 1);
-  CHECK(t.phase == SP211_TRACK_PRINTING);
-  sp211_track_tick(&t, now + 3 + SP211_TRACK_SILENCE);
-  CHECK(t.phase == SP211_TRACK_NO_STATUS);
+  CHECK(sp211_track_tick(&t, now + 3 + SP211_TRACK_SILENCE - 1) == 0);
+  CHECK(!sp211_track_silent(&t, now + 3 + SP211_TRACK_SILENCE - 1));
+  CHECK(sp211_track_tick(&t, now + 3 + SP211_TRACK_SILENCE) == 0);
+  CHECK(t.phase == SP211_TRACK_PRINTING && sp211_track_silent(&t, now + 3 + SP211_TRACK_SILENCE));
+  /* reads that get nothing, as usb_read() returns after an error that is
+   * not "no device" */
+  for (time_t s = now + 40; s < now + 86400; s += 60) {
+    sp211_track_read_ok(&t, s);
+    CHECK(sp211_track_tick(&t, s) == 0);
+  }
+  CHECK(t.phase == SP211_TRACK_PRINTING && !sp211_track_finished(&t) && t.held);
+  /* a packet again: no longer silent, and released by the next one */
+  sp211_track_packet(&t, &held, now + 86400);
+  CHECK(!sp211_track_silent(&t, now + 86401));
+  sp211_status idle;
+  packet(&idle, 0, 0, 0);
+  CHECK(sp211_track_packet(&t, &idle, now + 86404) & SP211_TRACK_CHANGED_PHASE);
+  CHECK(t.phase == SP211_TRACK_DONE && !sp211_track_failed(&t));
+
+  /* time 0 is a time like any other (a clock counted from boot) */
+  sp211_track_start(&t, 0);
+  CHECK(sp211_track_read_due(&t, 0));
+  sp211_track_read_ok(&t, 0);
+  CHECK(!sp211_track_read_due(&t, 1));
+  CHECK(sp211_track_read_due(&t, SP211_TRACK_SEND_READ_EVERY));
 
   /* failed reads before any packet, after the data: no status, not lost */
   sp211_track_start(&t, now);
@@ -846,6 +869,143 @@ static void test_track_lost(void) {
   CHECK(t.phase == SP211_TRACK_LOST && sp211_track_finished(&t));
   CHECK(!sp211_track_needs_paper(&t) && sp211_track_reasons(&t) == 0);
   CHECK(message_is(&t, "The printer was switched off or disconnected before it had printed the job."));
+  CHECK(sp211_track_failed(&t));
+}
+
+/* The service stops while the printer holds the job: aborted, not completed. */
+static void test_track_stop(void) {
+  sp211_track t;
+  sp211_status paper_out, idle;
+  CHECK(sp211_decode_gdir(PAPER_OUT, 64, &paper_out));
+  packet(&idle, 0, 0, 0);
+  time_t now = 100;
+  sp211_track_start(&t, now);
+  sp211_track_sent(&t, now);
+  sp211_track_packet(&t, &paper_out, now + 4);
+  CHECK(sp211_track_stop(&t) == SP211_TRACK_CHANGED_PHASE);
+  CHECK(t.phase == SP211_TRACK_STOPPED && sp211_track_finished(&t) && sp211_track_failed(&t));
+  CHECK(message_is(&t, SP211_TRACK_MSG_STOPPED));
+  /* the tray as last reported, but nothing waits for paper any more */
+  CHECK(!sp211_track_needs_paper(&t) && sp211_track_reasons(&t) == SP211_TRACK_MEDIA_EMPTY);
+  /* nothing after that changes the end */
+  CHECK(sp211_track_packet(&t, &idle, now + 8) == 0 && t.phase == SP211_TRACK_STOPPED);
+  CHECK(sp211_track_stop(&t) == 0);
+
+  /* while the data is sent too */
+  sp211_track_start(&t, now);
+  CHECK(sp211_track_stop(&t) == SP211_TRACK_CHANGED_PHASE && sp211_track_failed(&t));
+  CHECK(sp211_track_sent(&t, now + 1) == 0 && t.phase == SP211_TRACK_STOPPED);
+
+  /* a job already finished stays as it ended */
+  sp211_track_start(&t, now);
+  sp211_track_sent(&t, now);
+  sp211_track_packet(&t, &paper_out, now + 4);
+  sp211_track_packet(&t, &idle, now + 8);
+  CHECK(t.phase == SP211_TRACK_DONE);
+  CHECK(sp211_track_stop(&t) == 0 && t.phase == SP211_TRACK_DONE && !sp211_track_failed(&t));
+}
+
+/* PAPPL's state file after a stop (sp211_restart.h). */
+static int fixed_line_is(const char *in, bool changed, const char *want) {
+  char line[512];
+  snprintf(line, sizeof line, "%s", in);
+  return sp211_restart_fix_job_line(line) == changed && !strcmp(line, want);
+}
+
+static void test_restart_job_line(void) {
+  /* as papplSystemSaveState() writes a job: every value quoted */
+  CHECK(fixed_line_is("Job id=\"3\" name=\"a.pdf\" username=\"leo\" format=\"application/pdf\" "
+                      "filename=\"/var/spool/x/p00001j00000003-a.pdf\" state=\"5\" impressions=\"2\"\n",
+                      true,
+                      "Job id=\"3\" name=\"a.pdf\" username=\"leo\" format=\"application/pdf\" "
+                      "filename=\"/var/spool/x/p00001j00000003-a.pdf\" state=\"8\" impressions=\"2\"\n"));
+  /* the last value of the line */
+  CHECK(fixed_line_is("Job id=\"4\" state=\"5\"", true, "Job id=\"4\" state=\"8\""));
+  /* pending, held, completed: left as they are */
+  CHECK(fixed_line_is("Job id=\"5\" state=\"3\"\n", false, "Job id=\"5\" state=\"3\"\n"));
+  CHECK(fixed_line_is("Job id=\"5\" state=\"4\"\n", false, "Job id=\"5\" state=\"4\"\n"));
+  CHECK(fixed_line_is("Job id=\"5\" state=\"9\"\n", false, "Job id=\"5\" state=\"9\"\n"));
+  /* other keys that hold a 5 */
+  CHECK(fixed_line_is("Job id=\"5\" state_reasons=\"5\" impressions=\"5\" state=\"3\"", false,
+                      "Job id=\"5\" state_reasons=\"5\" impressions=\"5\" state=\"3\""));
+  /* "state=\"5\"" inside a value is not the job's state */
+  CHECK(fixed_line_is("Job id=\"6\" name=\"x state=\\\"5\\\" y\" state=\"3\"", false,
+                      "Job id=\"6\" name=\"x state=\\\"5\\\" y\" state=\"3\""));
+  CHECK(fixed_line_is("Job id=\"6\" name=\" state=\\\"5\\\"\\\\\" state=\"5\"", true,
+                      "Job id=\"6\" name=\" state=\\\"5\\\"\\\\\" state=\"8\""));
+  /* a value without quotes, as cupsParseOptions() also reads it */
+  CHECK(fixed_line_is("Job id=7 state=5\n", true, "Job id=7 state=8\n"));
+  CHECK(fixed_line_is("Job id=7 state=55\n", false, "Job id=7 state=55\n"));
+  /* not a job */
+  CHECK(fixed_line_is("<Printer id=\"1\" name=\"SP211\" state=\"5\">", false,
+                      "<Printer id=\"1\" name=\"SP211\" state=\"5\">"));
+  CHECK(fixed_line_is("Jobs state=\"5\"", false, "Jobs state=\"5\""));
+  CHECK(fixed_line_is("NextJobId 6", false, "NextJobId 6"));
+  CHECK(fixed_line_is("", false, ""));
+  /* a line cut short */
+  CHECK(fixed_line_is("Job id=\"8\" name=\"abc", false, "Job id=\"8\" name=\"abc"));
+  CHECK(fixed_line_is("Job id=\"8\" state=", false, "Job id=\"8\" state="));
+}
+
+static void write_file(const char *path, const char *text) {
+  FILE *f = fopen(path, "w");
+  CHECK(f != NULL);
+  if (!f) return;
+  fputs(text, f);
+  fclose(f);
+}
+
+static int file_is(const char *path, const char *want) {
+  char buf[2048];
+  FILE *f = fopen(path, "r");
+  if (!f) return 0;
+  size_t n = fread(buf, 1, sizeof buf - 1, f);
+  fclose(f);
+  buf[n] = '\0';
+  return !strcmp(buf, want);
+}
+
+/* Run from the top of the repository, as "make test" does: the files go in
+ * build/. */
+static void test_restart_file(void) {
+  const char *path = "build/test_restart.state";
+  static const char before[] =
+      "DNSSDName \"SP 211 Printer App\"\n"
+      "<Printer id=\"1\" name=\"SP211\" state=\"3\">\n"
+      "Job id=\"1\" name=\"a\" state=\"9\"\n"
+      "Job id=\"2\" name=\"b\" state=\"5\"\n"
+      "Job id=\"3\" name=\"c\" state=\"3\"\n"
+      "</Printer>\n";
+  static const char after[] =
+      "DNSSDName \"SP 211 Printer App\"\n"
+      "<Printer id=\"1\" name=\"SP211\" state=\"3\">\n"
+      "Job id=\"1\" name=\"a\" state=\"9\"\n"
+      "Job id=\"2\" name=\"b\" state=\"8\"\n"
+      "Job id=\"3\" name=\"c\" state=\"3\"\n"
+      "</Printer>\n";
+  remove(path);
+  CHECK(sp211_restart_fix_state_file(path) == 0); /* no file yet */
+  write_file(path, before);
+  CHECK(sp211_restart_fix_state_file(path) == 1);
+  CHECK(file_is(path, after));
+  CHECK(sp211_restart_fix_state_file(path) == 0); /* nothing left to change */
+  CHECK(file_is(path, after));
+  /* no newline at the end, two jobs */
+  write_file(path, "Job id=\"1\" state=\"5\"\nJob id=\"2\" state=\"5\"");
+  CHECK(sp211_restart_fix_state_file(path) == 2);
+  CHECK(file_is(path, "Job id=\"1\" state=\"8\"\nJob id=\"2\" state=\"8\""));
+  remove(path);
+  CHECK(sp211_restart_fix_state_file("build/no-such-dir/x.state") == 0);
+
+  char marker[64];
+  sp211_restart_marker_path("/var/lib/sp211-printer-app/sp211-printer-app.state", marker, sizeof marker);
+  CHECK(!strcmp(marker, "/var/lib/sp211-printer-app/sp211-printer-app.state.resume"));
+
+  /* the queue is stopped only when other jobs wait, and not twice */
+  CHECK(!sp211_restart_hold_queue(1, false)); /* the ending job alone */
+  CHECK(sp211_restart_hold_queue(2, false));
+  CHECK(!sp211_restart_hold_queue(2, true));
+  CHECK(!sp211_restart_hold_queue(0, false));
 }
 
 typedef struct {
@@ -981,6 +1141,9 @@ int main(void) {
   test_track_short_job();
   test_track_no_status();
   test_track_lost();
+  test_track_stop();
+  test_restart_job_line();
+  test_restart_file();
   test_track_stream();
   test_track_message_size();
   test_state_paper();

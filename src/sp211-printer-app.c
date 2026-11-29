@@ -20,7 +20,9 @@
  * pages the printer has finished, and the end of the job. A job is only
  * completed once the printer has released it, so that a job the printer
  * holds (no paper, red LED) stays "processing" and auto power off waits for
- * it. Nothing is sent to the printer for this. Not tried on the printer yet.
+ * it. Nothing is sent to the printer for this. A stop of the service while
+ * the printer holds a job aborts it at once, and keeps the jobs waiting
+ * for the next start (src/sp211_restart.h). Not tried on the printer yet.
  *
  * Toner save (the encoder halves the ink values) is a setting of the printer,
  * the vendor option "toner-save", off by default: a checkbox in the web
@@ -46,18 +48,22 @@
  * GPL-3.0-or-later (see NOTICE.md).
  */
 
+#include <errno.h>
 #include <pappl/pappl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "lilo2.h"
 #include "sp211_app.h"
 #include "sp211_config.h"
 #include "sp211_mqtt.h"
+#include "sp211_restart.h"
 #include "sp211_status.h"
 #include "sp211_track.h"
 #include "sp211_usb.h"
@@ -135,9 +141,11 @@ typedef struct {
   sp211_stream s;      /* status packets split across reads */
   int changed;         /* SP211_TRACK_CHANGED_* not published yet */
   bool said_paper_out; /* "out of paper" was logged */
-  time_t now;
+  bool said_silent;    /* "no status while the printer holds the job" was logged */
+  time_t now;          /* CLOCK_MONOTONIC seconds (mono_now()) */
 } follow_t;
 
+static bool wait_for_printer(pappl_job_t *job, pappl_device_t *device);
 static void follow_start(pappl_job_t *job, follow_t *f);
 static void follow_poll(pappl_job_t *job, pappl_device_t *device, follow_t *f);
 static bool follow_to_end(pappl_job_t *job, pappl_device_t *device, follow_t *f);
@@ -202,7 +210,9 @@ static void write_job_header(job_data_t *jd) {
 
 static bool sp211_rstartjob(pappl_job_t *job, pappl_pr_options_t *options,
                             pappl_device_t *device) {
-  (void)device;
+  /* before anything is sent: the printer may have been switched off and on
+   * since an earlier job */
+  if (!wait_for_printer(job, device)) return false;
   job_data_t *jd = calloc(1, sizeof *jd);
   if (!jd) return false;
   papplJobSetData(job, jd);
@@ -409,6 +419,7 @@ static bool sp211_rendjob(pappl_job_t *job, pappl_pr_options_t *options,
 static bool sp211_printfile(pappl_job_t *job, pappl_pr_options_t *options,
                             pappl_device_t *device) {
   (void)options;
+  if (!wait_for_printer(job, device)) return false; /* as in sp211_rstartjob() */
   FILE *f = fopen(papplJobGetFilename(job), "rb");
   if (!f) return false;
   unsigned char *buf = malloc(COPY_BUFFER);
@@ -449,6 +460,8 @@ static int offline_reads;        /* consecutive reads that found no printer, who
 /* used by status_timer() only */
 static bool stopped_offline; /* we stopped the printer because it could not be reached */
 
+static char state_file[1024]; /* PAPPL's state file, set by system_cb() */
+
 void sp211_app_get_status(sp211_app_status *st) {
   pthread_mutex_lock(&status_lock);
   *st = app_status;
@@ -471,6 +484,144 @@ void sp211_app_poll_soon(void) {
 
 #define FOLLOW_READ 512 /* bytes per read: up to 8 packets */
 
+/* Seconds of a clock that NTP does not move: the tracking's delays. */
+static time_t mono_now(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec;
+}
+
+static void sleep_seconds(int s) {
+  struct timespec ts = {s, 0};
+  nanosleep(&ts, NULL);
+}
+
+/* The end of the service. PAPPL (1.3.1 to 1.4.13) catches SIGTERM and SIGINT
+ * in papplSystemRun() and keeps them to itself: papplSystemIsRunning() stays
+ * true while it waits, up to 60 s, for the active jobs to end, and
+ * papplSystemIsShutdown() only knows a Shutdown-System request (and the end
+ * of papplSystemRun()). A job followed on the printer would then hold the
+ * stop for 60 s and be saved as processing. So the two signals are chained
+ * once PAPPL's handlers are in place: papplSystemRun() installs them as the
+ * server starts, and every check below tries again until they are there
+ * (status_timer() runs 5 s after the start). Ours notes the signal, then
+ * calls PAPPL's. Read from the sources of PAPPL 1.3.1 and 1.4.13 (system.c),
+ * not tried on a running service yet. */
+static volatile sig_atomic_t stop_signal;
+static void (*pappl_sigterm)(int), (*pappl_sigint)(int);
+
+static void on_stop_signal(int sig) {
+  stop_signal = 1;
+  void (*h)(int) = sig == SIGINT ? pappl_sigint : pappl_sigterm;
+  if (h) h(sig);
+}
+
+static bool is_handler(const struct sigaction *sa) {
+  return !(sa->sa_flags & SA_SIGINFO) && sa->sa_handler != SIG_DFL && sa->sa_handler != SIG_IGN &&
+         sa->sa_handler != on_stop_signal;
+}
+
+/* Chains SIGTERM and SIGINT once PAPPL has set its handlers; does nothing
+ * before, and after it has done it. */
+static void hook_stop_signals(void) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  static bool hooked;
+  pthread_mutex_lock(&lock);
+  struct sigaction term, intr;
+  if (!hooked && !sigaction(SIGTERM, NULL, &term) && !sigaction(SIGINT, NULL, &intr) &&
+      is_handler(&term)) {
+    struct sigaction sa = term;
+    sa.sa_handler = on_stop_signal;
+    pappl_sigterm = term.sa_handler;
+    if (is_handler(&intr)) {
+      pappl_sigint = intr.sa_handler;
+      sigaction(SIGINT, &sa, NULL);
+    }
+    sigaction(SIGTERM, &sa, NULL);
+    hooked = true;
+  }
+  pthread_mutex_unlock(&lock);
+}
+
+/* True once the service has been asked to stop (SIGTERM, SIGINT or a
+ * Shutdown-System request). */
+static bool service_stopping(pappl_system_t *system) {
+  hook_stop_signals();
+  return stop_signal || papplSystemIsShutdown(system);
+}
+
+/* A job ends because the service stops. PAPPL then starts the next job
+ * waiting at once, and would send it to a printer that may still hold this
+ * one: when jobs wait, the queue is stopped instead, so that they stay
+ * pending and are printed after the next start, and a marker file says so.
+ * PAPPL 1.4 saves the queue as stopped: status_timer() resumes it at the next
+ * start when it finds the marker. Without the marker, the queue is left
+ * running: it would otherwise stay stopped after the restart. */
+static void hold_queue_for_stop(pappl_job_t *job) {
+  pappl_printer_t *printer = papplJobGetPrinter(job);
+  int active = papplPrinterGetNumberOfActiveJobs(printer);
+  if (!sp211_restart_hold_queue(active, papplPrinterGetState(printer) == IPP_PSTATE_STOPPED)) return;
+  char marker[sizeof state_file + 16];
+  sp211_restart_marker_path(state_file, marker, sizeof marker);
+  FILE *fp = fopen(marker, "w");
+  if (!fp) {
+    papplLogJob(job, PAPPL_LOGLEVEL_WARN, "Unable to create '%s'; the queue is not stopped.", marker);
+    return;
+  }
+  fclose(fp);
+  papplPrinterPause(printer);
+  papplLogJob(job, PAPPL_LOGLEVEL_INFO,
+              "The service is stopping: the queue is stopped so that the jobs waiting (%d) are not "
+              "sent now; they are printed after the next start.",
+              active - 1);
+}
+
+/* At the start of a job, before anything is sent: PAPPL keeps the device of
+ * an earlier job open while jobs wait, and the printer may have been switched
+ * off and on since (sp211_usbdev_reopen()). Waits for it as PAPPL does when
+ * it opens a device, one try every 5 s, until the job is canceled or the
+ * service stops. Meanwhile the printer is "offline", which lets auto power on
+ * (MQTT) switch it on. */
+static bool wait_for_printer(pappl_job_t *job, pappl_device_t *device) {
+  pappl_printer_t *printer = papplJobGetPrinter(job);
+  pappl_system_t *system = papplPrinterGetSystem(printer);
+  bool waited = false;
+  while (!sp211_usbdev_reopen(device)) {
+    if (!waited) {
+      papplLogJob(job, PAPPL_LOGLEVEL_WARN,
+                  "The printer was switched off or disconnected; waiting for it.");
+      papplJobSetMessage(job, "Waiting for the printer to be switched on.");
+      pthread_mutex_lock(&status_lock);
+      app_status.online = false;
+      app_status.have_paper = false;
+      pthread_mutex_unlock(&status_lock);
+      papplPrinterSetReasons(printer, PAPPL_PREASON_OFFLINE,
+                             PAPPL_PREASON_MEDIA_EMPTY | PAPPL_PREASON_MEDIA_NEEDED);
+      waited = true;
+    }
+    for (int i = 0; i < 5; i++) {
+      if (papplJobIsCanceled(job)) return false;
+      if (service_stopping(system)) {
+        papplLogJob(job, PAPPL_LOGLEVEL_WARN,
+                    "The service is stopping before the printer is back; the job was not sent.");
+        papplJobSetMessage(job, "Not sent: the service stopped while waiting for the printer.");
+        hold_queue_for_stop(job);
+        return false;
+      }
+      sleep_seconds(1);
+    }
+  }
+  if (waited) {
+    papplLogJob(job, PAPPL_LOGLEVEL_INFO, "The printer is back.");
+    papplJobSetMessage(job, "%s", "");
+    pthread_mutex_lock(&status_lock);
+    app_status.online = true;
+    pthread_mutex_unlock(&status_lock);
+    papplPrinterSetReasons(printer, PAPPL_PREASON_NONE, PAPPL_PREASON_OFFLINE);
+  }
+  return true;
+}
+
 static void follow_packet(const sp211_status *st, void *data) {
   follow_t *f = data;
   f->changed |= sp211_track_packet(&f->t, st, f->now);
@@ -480,7 +631,7 @@ static void follow_packet(const sp211_status *st, void *data) {
 static void follow_read(pappl_device_t *device, follow_t *f) {
   unsigned char buf[FOLLOW_READ];
   ssize_t n = papplDeviceRead(device, buf, sizeof buf);
-  f->now = time(NULL);
+  f->now = mono_now();
   if (n < 0) {
     f->changed |= sp211_track_read_failed(&f->t, f->now);
     return;
@@ -538,6 +689,10 @@ static void follow_publish(pappl_job_t *job, follow_t *f, bool ended) {
     else if (t->phase == SP211_TRACK_LOST)
       papplLogJob(job, PAPPL_LOGLEVEL_ERROR,
                   "The printer was switched off or disconnected while it held the job; the job is lost.");
+    else if (t->phase == SP211_TRACK_STOPPED)
+      papplLogJob(job, PAPPL_LOGLEVEL_WARN,
+                  "The service is stopping before the printer has finished the job: the job is "
+                  "aborted, and the printer may still print it.");
   }
 
   bool following = !ended && !sp211_track_finished(t);
@@ -558,31 +713,31 @@ static void follow_publish(pappl_job_t *job, follow_t *f, bool ended) {
 
 static void follow_start(pappl_job_t *job, follow_t *f) {
   memset(f, 0, sizeof *f);
-  sp211_track_start(&f->t, time(NULL));
+  sp211_track_start(&f->t, mono_now());
   follow_publish(job, f, false);
 }
 
-/* While the job's data is sent: one read every few seconds. */
+/* While the job's data is sent: one read every few seconds. The data goes on
+ * being sent when the service stops (as PAPPL does): a job cut in the middle
+ * would leave the printer with half of it. */
 static void follow_poll(pappl_job_t *job, pappl_device_t *device, follow_t *f) {
-  if (!sp211_track_read_due(&f->t, time(NULL))) return;
+  if (!sp211_track_read_due(&f->t, mono_now())) return;
   follow_read(device, f);
   follow_publish(job, f, false);
 }
 
-static void sleep_seconds(int s) {
-  struct timespec ts = {s, 0};
-  nanosleep(&ts, NULL);
-}
-
 /* After the last byte: reads the printer until it has released the job, it
- * goes away, the job is canceled or the application stops. device NULL: the
- * data could not be sent, nothing to wait for. Returns false when the printer
- * lost the job (switched off while it held it). */
+ * goes away, the job is canceled or the service stops (within about two
+ * seconds: one read, then the check). device NULL: the data could not be
+ * sent, nothing to wait for. Returns false when the job must be aborted: the
+ * printer lost it (switched off while it held it), or the service stopped
+ * before the printer had released it, which may still print it; never
+ * "completed" then, and never printed again after the restart. */
 static bool follow_to_end(pappl_job_t *job, pappl_device_t *device, follow_t *f) {
   pappl_system_t *system = papplPrinterGetSystem(papplJobGetPrinter(job));
   if (device) {
     papplDeviceFlush(device); /* the end of the job, still in PAPPL's buffer */
-    f->changed |= sp211_track_sent(&f->t, time(NULL));
+    f->changed |= sp211_track_sent(&f->t, mono_now());
     follow_publish(job, f, false);
   }
   while (device && !sp211_track_finished(&f->t)) {
@@ -593,17 +748,24 @@ static bool follow_to_end(pappl_job_t *job, pappl_device_t *device, follow_t *f)
                     "pressed or it is switched off.");
       break;
     }
-    if (!papplSystemIsRunning(system)) {
-      papplLogJob(job, PAPPL_LOGLEVEL_WARN, "Stopping while the printer holds the job.");
+    if (service_stopping(system)) {
+      f->changed |= sp211_track_stop(&f->t);
+      hold_queue_for_stop(job);
       break;
     }
     follow_read(device, f);
+    if (sp211_track_silent(&f->t, f->now) && !f->said_silent) {
+      papplLogJob(job, PAPPL_LOGLEVEL_WARN,
+                  "No status from the printer for %d s while it holds the job; still waiting.",
+                  SP211_TRACK_SILENCE);
+      f->said_silent = true;
+    }
     follow_publish(job, f, false);
     if (f->t.failures) sleep_seconds(1); /* a failed read returns at once */
   }
-  bool lost = f->t.phase == SP211_TRACK_LOST;
+  bool failed = sp211_track_failed(&f->t);
   follow_publish(job, f, true);
-  return !lost;
+  return !failed;
 }
 
 static void set_toner(pappl_printer_t *printer, int level) {
@@ -735,6 +897,8 @@ static void status_each_printer(pappl_printer_t *printer, void *data) {
  * which pause and resume do not take. */
 static bool status_timer(pappl_system_t *system, void *data) {
   (void)data;
+  static bool resume_checked;
+  bool stopping = service_stopping(system); /* also chains the stop signals */
   time_t now = time(NULL);
   timer_read_t t = {false, NULL, STATUS_SKIPPED};
   pthread_mutex_lock(&status_lock);
@@ -742,6 +906,25 @@ static bool status_timer(pappl_system_t *system, void *data) {
   pthread_mutex_unlock(&status_lock);
   papplSystemIteratePrinters(system, status_each_printer, &t);
   if (!t.printer) return true;
+
+  if (!resume_checked && !stopping) {
+    /* the queue stopped by hold_queue_for_stop() when the service last
+     * stopped; here, the server runs: resuming it before would end the jobs
+     * waiting at once (PAPPL starts them, cannot open the device while it
+     * is not running, and takes them off the queue) */
+    resume_checked = true;
+    char marker[sizeof state_file + 16];
+    sp211_restart_marker_path(state_file, marker, sizeof marker);
+    if (!access(marker, F_OK)) {
+      if (unlink(marker))
+        papplLogPrinter(t.printer, PAPPL_LOGLEVEL_WARN, "Unable to remove '%s'.", marker);
+      if (papplPrinterGetState(t.printer) == IPP_PSTATE_STOPPED) {
+        papplLogPrinter(t.printer, PAPPL_LOGLEVEL_INFO,
+                        "Resuming the queue stopped when the service last stopped.");
+        papplPrinterResume(t.printer);
+      }
+    }
+  }
 
   pthread_mutex_lock(&status_lock);
   int failed = offline_reads;
@@ -752,7 +935,7 @@ static bool status_timer(pappl_system_t *system, void *data) {
     papplLogPrinter(t.printer, PAPPL_LOGLEVEL_INFO, "Printer not reachable, stopping the queue.");
     papplPrinterPause(t.printer);
     stopped_offline = true;
-  } else if (answers && stopped_offline) {
+  } else if (answers && stopped_offline && !stopping) { /* no job starts while stopping */
     stopped_offline = false;
     if (papplPrinterGetState(t.printer) == IPP_PSTATE_STOPPED) {
       papplLogPrinter(t.printer, PAPPL_LOGLEVEL_INFO, "Printer reachable again, resuming the queue.");
@@ -886,8 +1069,6 @@ static const char *autoadd_cb(const char *device_info, const char *device_uri,
 
 /* ---- system ------------------------------------------------------------- */
 
-static char state_file[1024];
-
 static pappl_system_t *system_cb(int num_options, cups_option_t *options, void *data) {
   const char *val;
   const char *spooldir = cupsGetOption("spool-directory", num_options, options);
@@ -924,6 +1105,18 @@ static pappl_system_t *system_cb(int num_options, cups_option_t *options, void *
                                driver_cb, data);
   papplSystemSetFooterHTML(system, "Ricoh SP 211 Printer Application " VERSION);
   papplSystemSetSaveCallback(system, (pappl_save_cb_t)papplSystemSaveState, state_file);
+  /* A job saved as processing would be loaded as a job that never ends (see
+   * src/sp211_restart.h): it is aborted instead, neither printed again nor
+   * left processing. */
+  int fixed = sp211_restart_fix_state_file(state_file);
+  if (fixed > 0)
+    papplLog(system, PAPPL_LOGLEVEL_WARN,
+             "Jobs still processing when the service last ended, now marked aborted: %d (the "
+             "printer may or may not have printed them).",
+             fixed);
+  else if (fixed < 0)
+    papplLog(system, PAPPL_LOGLEVEL_ERROR, "Unable to check the jobs of '%s': %s", state_file,
+             strerror(errno));
   /* Loading the printers reads their status once, firmware included. The
    * version list is set now, before the server runs: a printer switched off
    * at start-up shows its firmware after the next restart only. */
