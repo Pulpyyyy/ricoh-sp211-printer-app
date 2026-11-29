@@ -1033,8 +1033,11 @@ static bool driver_cb(pappl_system_t *system, const char *driver_name, const cha
    *     dots across only, and its fit and fill scaling of the JPEG and PNG
    *     images it renders ignores the ratio of two different resolutions;
    *   - urf-supported is made from the last two entries: RS600-1200. CUPS
-   *     clients read it first (ppd-cache.c) and send 600x300 for draft,
-   *     600x600 for normal and 1200x1200 for high.
+   *     clients read it first (ppd-cache.c) and render 600x300 for draft,
+   *     600x600 for normal and 1200x1200 for high. From the CUPS 2.4
+   *     sources, not checked with a client: in Apple raster, which holds a
+   *     single resolution, they send the draft as 600x600 with each line
+   *     twice; only as PWG raster does it arrive at 600x300.
    * See "Resolution" in README.md. */
   data->num_resolution = SP211_NUM_RESOLUTIONS;
   for (int i = 0; i < SP211_NUM_RESOLUTIONS; i++)

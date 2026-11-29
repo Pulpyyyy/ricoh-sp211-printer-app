@@ -621,7 +621,8 @@ static void test_raster_layout(void) {
   /* the printer's own resolutions */
   CHECK(layout_is(600, 600, 0, 100, 100, 1, 1));
   CHECK(layout_is(1200, 600, 1, 200, 100, 1, 1));
-  /* draft from a CUPS client (RS600 in urf-supported): lines printed twice */
+  /* 600x300, the PWG raster form of a CUPS client's draft (RS600-1200 in
+   * urf-supported): lines printed twice */
   CHECK(layout_is(600, 300, 0, 100, 50, 2, 1));
   /* 1200 dpi square: two lines make one */
   CHECK(layout_is(1200, 1200, 1, 200, 200, 1, 2));

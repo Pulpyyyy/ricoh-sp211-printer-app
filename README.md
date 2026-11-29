@@ -251,7 +251,7 @@ there twice on purpose):
 
 | `print-quality` | Offered | CUPS clients send | Printed, for a CUPS client |
 |---|---|---|---|
-| `draft` | 600×600 dpi | 600×300 dpi | 600×600 dpi, each line twice |
+| `draft` | 600×600 dpi | rendered at 600×300 dpi, received as 600×600 dpi in Apple raster (see below) | 600×600 dpi, each line twice |
 | `normal` | 600×600 dpi | 600×600 dpi | 600×600 dpi |
 | `high` | 1200×1200 dpi | 1200×1200 dpi | 1200×600 dpi |
 
@@ -266,7 +266,16 @@ there twice on purpose):
 - CUPS clients read `urf-supported` before the other two attributes
   (`ppd-cache.c` of CUPS 2.4). From `RS600-1200` they take 600 as the low
   resolution and 1200 as the high one, which gives the "CUPS clients send"
-  column; the 600×300 draft is their own choice, made from the low value.
+  column. Rendering draft at 600×300 is their own choice, made from the low
+  value.
+- That draft page does not always arrive at 600×300. The printer offers
+  Apple raster (`image/urf`), which CUPS 2.4 then picks over PWG raster
+  (`image/pwg-raster`). Apple raster holds a single resolution, so CUPS
+  writes each line twice (`raster-stream.c`) and the application receives,
+  and logs, 600×600 dpi. As PWG raster the page would arrive at 600×300 dpi,
+  and the application would double the lines itself. Both print the same.
+  This comes from reading the CUPS 2.4 sources; it has not been checked
+  with a client.
 - What AirPrint devices, Windows and other clients send for each quality with
   this list has not been checked. The tests with Windows listed under
   [Status](#status) were made when only 600×600 dpi was offered.
@@ -451,7 +460,7 @@ Tested on one printer: Ricoh SP 211, firmware V1.06, Debian 13, PAPPL 1.3.1.
 | Out of paper (`media-empty`, `media-needed`), pages printed, job completed only once the printer has released it (see [Out of paper and the end of a job](#out-of-paper-and-the-end-of-a-job)) | implemented, not tested on the printer |
 | 1200×600 dpi: a page received at 1200×600 or 1200×1200 dpi is printed in the printer's 1200×600 mode | implemented, not tested on paper |
 | 1200×1200 dpi offered to clients for `print-quality=high`, 600×600 dpi for draft and normal (see [Resolution](#resolution)) | implemented, not tested with clients or on paper |
-| Pages received at 600×300 dpi (the draft quality of CUPS clients) | implemented, not tested on paper |
+| Pages received at 600×300 dpi (for example a CUPS draft sent as PWG raster) | implemented, not tested on paper |
 | Manual duplex | not supported yet |
 | Cover open, jams in progress | not available: the printer does not transmit them |
 | OpenWrt 25.12 and 24.10 packages | not tested yet: neither built nor tried on a router |
