@@ -3,6 +3,7 @@
 #include "sp211_state.h"
 
 #include "sp211_status.h"
+#include "sp211_track.h"
 
 void sp211_state_time(time_t t, char *buf, size_t size) {
   struct tm tm;
@@ -25,6 +26,23 @@ void sp211_state_supplies(sp211_buf *b, const sp211_app_status *st) {
   else sp211_buf_cat(b, ",\"pages_total\":null");
   if (st->have_misfeeds) sp211_buf_printf(b, ",\"misfeeds\":%u", (unsigned)st->misfeeds);
   else sp211_buf_cat(b, ",\"misfeeds\":null");
+}
+
+const char *sp211_state_message(const sp211_app_status *st) {
+  return st->needs_paper ? SP211_TRACK_MSG_NEEDS_PAPER : "";
+}
+
+void sp211_state_paper(sp211_buf *b, const sp211_app_status *st) {
+  sp211_buf_printf(b, ",\"paper\":\"%s\",\"held\":%s",
+                   !st->have_paper ? "unknown" : st->paper_out ? "empty" : "ok",
+                   st->job_held ? "true" : "false");
+}
+
+void sp211_state_job_printed(sp211_buf *b, const sp211_app_status *st, int job_id) {
+  if (job_id && st->tracked_job == job_id && st->have_printed)
+    sp211_buf_printf(b, ",\"printed\":%u", (unsigned)st->printed);
+  else
+    sp211_buf_cat(b, ",\"printed\":null");
 }
 
 void sp211_state_toner_save(sp211_buf *b, bool on) {

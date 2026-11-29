@@ -11,8 +11,9 @@ the device and its entities appear by themselves (see
 [Home Assistant](#home-assistant)). Other systems ignore those messages,
 and `MQTT_DISCOVERY=no` stops them.
 
-What it gives, on top of IPP: the current job and the last one with its
-result, the printer's page counter and paper misfeeds, its own test and
+What it gives, on top of IPP: the current job with the pages the printer has
+printed, and the last one with its result, the paper state and whether the
+printer holds a job, the printer's page counter and paper misfeeds, its own test and
 maintenance pages, the toner save setting, and a power state with auto power
 on and auto power off that a smart plug can follow.
 
@@ -220,6 +221,7 @@ state.
 {"state": "idle", "reasons": ["toner-low-warning"], "problem": true, "message": "",
  "accepting": true, "active": 0, "online": true,
  "toner": 9, "toner_state": "low", "pages_total": 205, "misfeeds": 6,
+ "paper": "ok", "held": false,
  "toner_save": "OFF",
  "job": null,
  "last_job": {"id": 12, "name": "invoice.pdf", "state": "completed", "pages": 2,
@@ -231,9 +233,9 @@ state.
 | Field | Type | Meaning |
 |---|---|---|
 | `state` | string | `idle`, `printing`, or `stopped`: a queue paused by someone (in the web interface, or over IPP). A queue that the application stops itself because the printer cannot be reached is `idle`, with `online` false. |
-| `reasons` | list of strings | IPP printer-state-reasons with their RFC 8011 severity suffix: `toner-low-warning`, `toner-empty-error`, `media-empty-error`, `media-jam-error`, `offline-report`, `paused` for a stopped queue, and `hold-new-jobs-warning` while the queue holds new jobs ("Hold New Jobs" in the web interface: every new document is refused until it is released there). Empty when all is well. |
+| `reasons` | list of strings | IPP printer-state-reasons with their RFC 8011 severity suffix: `toner-low-warning`, `toner-empty-error`, `media-empty-error` (tray 1 has no paper), `media-needed-error` (a job waits for paper), `media-jam-error`, `offline-report`, `paused` for a stopped queue, and `hold-new-jobs-warning` while the queue holds new jobs ("Hold New Jobs" in the web interface: every new document is refused until it is released there). Empty when all is well. |
 | `problem` | boolean | true when a reason is an error or a warning (`-report` reasons do not count). |
-| `message` | string | reserved, empty. |
+| `message` | string | what the printer waits for: "Out of paper: load paper in tray 1, then press the Start key on the printer." while it holds a job for lack of paper; empty otherwise. |
 | `accepting` | boolean | the queue accepts new jobs. |
 | `active` | number | jobs waiting or printing. |
 | `online` | boolean | the printer answers on USB (read every minute, every 5 s while it is being switched on). |
@@ -241,9 +243,11 @@ state.
 | `toner_state` | string | `ok`, `low` (10 % or less), `empty` (0 %), `unknown`. |
 | `pages_total` | number or null | the printer's own lifetime page counter. |
 | `misfeeds` | number or null | the printer's paper misfeed counter, read at start-up and after each job. |
+| `paper` | string | tray 1: `ok`, `empty`, or `unknown`. Read from the printer during jobs only (the printer reports an empty tray once a job tries to feed a sheet, or the tray is pulled out during a job); after a job, the last state reported; `unknown` until the first job and while the printer cannot be reached. Not tested on the printer yet. |
+| `held` | boolean | the printer holds a job it has not finished: printing it, or waiting for paper or its Start key. Auto power off waits while it is true. Known only for the job the application follows: false once that job is canceled, and after a restart of the service, even if the printer still holds the job. Not tested on the printer yet. |
 | `toner_save` | `ON` or `OFF` | the printer's toner save setting, `OFF` unless turned on, here or in the web interface. It is what a job of `normal` quality gets, not what the job printing uses: see [Toner save](../README.md#toner-save). |
-| `job` | object or null | the job printing, or the oldest one waiting: `id`, `name` (document name), `state` (`pending`, `pending_held`, `processing`, `processing_stopped`), `pages` (pages printed so far). null when there is none. |
-| `last_job` | object or null | the last finished job: `id`, `name`, `state` (`completed`, `canceled`, `aborted`), `pages`, `time` (when it finished, ISO 8601 in UTC). Taken from the application's own job history, not from the printer. |
+| `job` | object or null | the job printing, or the oldest one waiting: `id`, `name` (document name), `state` (`pending`, `pending_held`, `processing`, `processing_stopped`), `pages` (pages sent to the printer so far), `printed` (pages the printer reports finished, null until it reports; see [Out of paper](../README.md#out-of-paper-and-the-end-of-a-job)). A job stays `processing` until the printer has released it. null when there is none. |
+| `last_job` | object or null | the last finished job: `id`, `name`, `state` (`completed`, `canceled`, `aborted`: `aborted` too when the printer was switched off while it held the job, when the service stopped before the printer had released it, and when the service stopped while the job waited for the printer to be switched on: never sent, it is not printed after the restart), `pages` (sent to the printer), `time` (when it finished, ISO 8601 in UTC). Taken from the application's own job history, not from the printer. |
 | `power` | `ON` or `OFF` | the power the printer has or should have; see [Power](#power). |
 | `linked` | boolean | a plug follows `power`: true once a `BASE/set/power` command was received since the application started. |
 | `auto_on`, `auto_off` | `ON` or `OFF` | the power settings. |
@@ -284,7 +288,8 @@ the plug and reports back. It decides:
   printer every 5 s and sends the job as soon as it answers;
 - **auto power off** (`auto_off`, on by default): no job for `delay`
   minutes (15 by default) → `power` becomes `OFF`. Never while a job is
-  printing or waiting; `off_at` says when;
+  printing or waiting, nor while the printer holds a job (`held`); `off_at`
+  says when;
 - a `BASE/set/power` command with `ON` starts a new delay, so that a printer
   switched on by hand is not switched off at once.
 
@@ -301,9 +306,18 @@ Until the first `BASE/set/power` after it starts, the application does not
 decide anything: `linked` is false and `power` only shows whether the
 printer answers.
 
-A job that the printer itself holds (paper out, red light) is finished as
-far as the application is concerned: auto power off can then cut the power
-after the delay, and the printer forgets that job.
+A job that the printer itself holds (paper out, red light) stays
+`processing` until the printer has released it, and auto power off waits
+for it, however long it takes: the printer forgets a job it holds when it
+loses power. The delay starts once the printer has finished the job. A job
+canceled while the printer holds it is no longer waited for: the printer
+keeps it until its Start key is pressed or it is switched off, and auto
+power off counts again. The same after a stop of the service while the
+printer holds a job: the job is aborted, and after the restart the
+application no longer knows that the printer holds it, so auto power off
+counts from the restart; load paper and press Start before the delay ends,
+or turn `auto_off` off meanwhile. Implemented, not tested on the printer yet; see
+[Out of paper and the end of a job](../README.md#out-of-paper-and-the-end-of-a-job).
 
 In Home Assistant, the blueprint below does the three steps.
 
@@ -335,6 +349,9 @@ whatever it is renamed to.
 | Current job ID | sensor | `current_job_id` | `job.id`, 0 when none |
 | Current job state | sensor | `current_job_state` | `job.state`, `idle` when none |
 | Current job pages | sensor | `pages_completed` | `job.pages` |
+| Current job printed | sensor | `pages_printed` | `job.printed`, unknown until the printer reports, 0 when no job |
+| Paper | sensor, `ok`/`empty`/`unknown` | `paper_state` | `paper` |
+| Job in the printer | binary sensor, running | `printer_holds_job` | `held` |
 | Last job | sensor | `last_job` | `last_job.name`; attributes `job_state`, `pages` |
 | Last job time | sensor, timestamp | `last_job_time` | `last_job.time` |
 | Page counter | sensor, total increasing | `page_counter` | `pages_total` |

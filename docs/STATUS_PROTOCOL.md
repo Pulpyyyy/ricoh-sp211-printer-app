@@ -2,7 +2,9 @@
 
 Status reporting for the Ricoh SP 211 over USB, as implemented by
 [`tools/ricoh_gdi_status.py`](../tools/ricoh_gdi_status.py) and, for toner
-and page counter, by `src/sp211_status.c` and `src/sp211_usb.c`.
+and page counter, by `src/sp211_status.c` and `src/sp211_usb.c`; during a
+job, the packets below are followed by `src/sp211_track.c` (see
+[Followed during a job](#followed-during-a-job)).
 
 **Scope.** Everything here was observed on one printer: Ricoh SP 211,
 USB `05ca:0450`, firmware V1.06. The SP 210 shares the Windows driver and
@@ -61,6 +63,34 @@ An **empty tray that is pushed in is not detected** until a job tries to feed.
 
 After a paper error the printer does not resume by itself: load paper, then
 press the **Start** key. The red LED corresponds to "job held + no paper".
+
+### Followed during a job
+
+`sp211-printer-app` reads the bulk IN endpoint of the interface it prints
+on: between pages (every 5 s at most) while it sends a job, then about once
+a second after the last byte. It never sends anything for this: no `GDIC`
+query, no `GDIC CANCEL` or `CONTINUE`, no `@SDC_SET`. From each packet
+(`src/sp211_track.c`):
+
+| Packet | Result |
+|---|---|
+| bit `0x20` of `0x2B` set | `media-empty` in printer-state-reasons |
+| that, and `0x22` = 1 | also `media-needed`; job message "Out of paper: load paper in tray 1, then press the Start key on the printer." |
+| `0x10` while `0x22` = 1 | pages printed, in the job message and over MQTT |
+| `0x22` back to 0 after it was 1 | the printer has released the job: completed |
+| `0x22` never 1, packets saying 0 for 20 s after the last byte | a short job printed between two packets: completed |
+| no packet for 30 s while the last packet did not say `0x22` = 1 (or none came), or no read endpoint | no status: completed once sent, as before |
+| no packet for 30 s after a packet with `0x22` = 1 | still waiting (a warning in the log): never completed on silence alone |
+| reads fail (device gone) while `0x22` = 1 | the printer was switched off: aborted |
+| the service stops (SIGTERM, SIGINT, Shutdown-System) before the printer releases the job | aborted, "the printer may still print it"; not printed again after the restart |
+
+Times are counted on `CLOCK_MONOTONIC`, so that a clock set by NTP during a
+job does not end it.
+
+The value at `0x10` is not used from a packet where `0x22` is 0: it is not
+known whether the printer resets it when it releases a job. Not tested on
+the printer: the decisions above come from the captures listed in this
+document, not from a job followed by the application.
 
 ## Second channel: vendor registers (page counter)
 
@@ -232,7 +262,9 @@ page received and the printer's default tray.
 The printer sends its `GDIR` packet by itself every 3.5 s as long as the bulk
 IN endpoint is being read (measured: 13 packets in 40 s with nothing sent).
 Listening to that stream needs the printer interface, which printing needs
-exclusively, so a permanent listener would block printing.
+exclusively, so a permanent listener would block printing. `sp211-printer-app`
+listens to it during its own jobs only: see
+[Followed during a job](#followed-during-a-job).
 
 The registers do not need the interface. `ricoh_gdi_status.py --watch [SECONDS]`
 polls them and prints one JSON line only when toner, page counter, misfeeds

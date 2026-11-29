@@ -25,6 +25,19 @@ const char *sp211_state_toner(int percent);
  * A value not read yet is null. */
 void sp211_state_supplies(sp211_buf *b, const sp211_app_status *st);
 
+/* The state message: what the printer waits for, "" when nothing. */
+const char *sp211_state_message(const sp211_app_status *st);
+
+/* Appends ,"paper":"ok", "empty" or "unknown" (tray 1, as the printer last
+ * reported it during a job) and ,"held":true or false (the printer holds a
+ * job it has not finished). */
+void sp211_state_paper(sp211_buf *b, const sp211_app_status *st);
+
+/* Appends ,"printed":N, the pages the printer reports finished in job
+ * job_id, or null when that job is not the one followed or nothing was
+ * reported yet. */
+void sp211_state_job_printed(sp211_buf *b, const sp211_app_status *st, int job_id);
+
 /* Appends ,"toner_save":"ON" or "OFF": the printer's toner save setting. */
 void sp211_state_toner_save(sp211_buf *b, bool on);
 

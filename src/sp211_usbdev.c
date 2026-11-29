@@ -6,6 +6,11 @@
 
 void sp211_usbdev_register(void) {}
 
+bool sp211_usbdev_reopen(pappl_device_t *device) {
+  (void)device;
+  return true;
+}
+
 #else
 
 #include <errno.h>
@@ -14,6 +19,7 @@ void sp211_usbdev_register(void) {}
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define ID_TIMEOUT_MS 5000
 
@@ -24,7 +30,10 @@ typedef struct {
   int iface;       /* interface number */
   int altset;
   unsigned char write_endp, read_endp; /* endpoint addresses; read_endp 0 = none */
+  bool gone;       /* a transfer said the device no longer exists */
+  bool discard;    /* usb_write() drops what it gets (sp211_usbdev_reopen()) */
   char device_id[1024];
+  char uri[1024];  /* the URI it was opened with, to find it again */
 } usbdev_t;
 
 /* A found printer interface. */
@@ -279,23 +288,79 @@ static bool usb_open(pappl_device_t *device, const char *device_uri, const char 
   u->altset = itf.altset;
   u->write_endp = itf.write_endp;
   u->read_endp = itf.read_endp;
+  papplCopyString(u->uri, device_uri, sizeof u->uri);
   papplDeviceSetData(device, u);
   return true;
+}
+
+/* Closes the handle and its context; the handle is NULL afterwards. */
+static void usb_release(usbdev_t *u) {
+  if (!u->handle) return;
+  libusb_release_interface(u->handle, u->iface); /* fails on a device that is gone */
+  libusb_close(u->handle);
+  libusb_exit(u->ctx);
+  u->handle = NULL;
+  u->ctx = NULL;
 }
 
 static void usb_close(pappl_device_t *device) {
   usbdev_t *u = papplDeviceGetData(device);
   if (!u) return;
-  libusb_release_interface(u->handle, u->iface);
-  libusb_close(u->handle);
-  libusb_exit(u->ctx);
+  usb_release(u);
   free(u);
+}
+
+bool sp211_usbdev_reopen(pappl_device_t *device) {
+  usbdev_t *u = papplDeviceGetData(device);
+  if (!u) return true; /* not opened by this scheme: left as it is */
+  /* Whatever is still in PAPPL's write buffer is the rest of an earlier job
+   * that could not be sent: papplDeviceWrite() keeps the buffer full when a
+   * write fails, and only papplDeviceFlush() always empties it (PAPPL 1.3.1
+   * and 1.4.13). Sent now, it would reach the printer ahead of this job's
+   * header (up to 8 KB from the middle of the other job). It is dropped
+   * instead: with discard set, usb_write() takes it without sending
+   * anything, whether the handle is valid or not. Nothing is in the buffer
+   * after a job sent in full, so this changes nothing then. */
+  u->discard = true;
+  papplDeviceFlush(device);
+  u->discard = false;
+  if (!u->gone) {
+    /* still there? The device ID request is what PAPPL itself sends; it
+     * changes nothing on the printer. */
+    char id[1024];
+    if (get_device_id(u->handle, u->conf_index, u->iface, u->altset, id, sizeof id) !=
+        LIBUSB_ERROR_NO_DEVICE)
+      return true;
+    u->gone = true;
+  }
+  /* first, so that the interface is free if the printer is found again
+   * under the same device */
+  usb_release(u);
+
+  libusb_context *ctx = NULL;
+  libusb_device_handle *handle = NULL;
+  iface_t itf;
+  char device_id[sizeof u->device_id];
+  open_t o = {u->uri, device};
+  if (!walk(open_match, &o, NULL, NULL, &ctx, &handle, &itf, device_id, sizeof device_id))
+    return false; /* still switched off or unplugged */
+  u->ctx = ctx;
+  u->handle = handle;
+  u->conf_index = itf.conf_index;
+  u->iface = itf.iface;
+  u->altset = itf.altset;
+  u->write_endp = itf.write_endp;
+  u->read_endp = itf.read_endp;
+  papplCopyString(u->device_id, device_id, sizeof u->device_id);
+  u->gone = false;
+  return true;
 }
 
 static ssize_t usb_write(pappl_device_t *device, const void *buffer, size_t bytes) {
   usbdev_t *u = papplDeviceGetData(device);
   size_t done = 0;
-  if (!u) return -1;
+  if (u && u->discard) return (ssize_t)bytes; /* dropped, nothing sent */
+  if (!u || !u->handle) return -1;
   /* never a zero-length transfer: it wedges the SP 211 */
   while (done < bytes) {
     int sent = 0;
@@ -303,6 +368,7 @@ static ssize_t usb_write(pappl_device_t *device, const void *buffer, size_t byte
     int err = libusb_bulk_transfer(u->handle, u->write_endp, (unsigned char *)buffer + done, chunk,
                                    &sent, 0);
     if (err < 0 && err != LIBUSB_ERROR_TIMEOUT) {
+      if (err == LIBUSB_ERROR_NO_DEVICE) u->gone = true;
       papplDeviceError(device, "Unable to send print data: %s", libusb_strerror(err));
       return done ? (ssize_t)done : -1;
     }
@@ -311,21 +377,33 @@ static ssize_t usb_write(pappl_device_t *device, const void *buffer, size_t byte
   return (ssize_t)done;
 }
 
+/* Reads the printer's status packets (bulk IN), waiting one second at most.
+ * Returns -1 without a read endpoint or once the printer is gone (switched
+ * off, unplugged); any other error is logged and taken as a read that got
+ * nothing, after the same second, so that a caller reading in a loop does
+ * not take a printer that is still there for one that went away. */
 static ssize_t usb_read(pappl_device_t *device, void *buffer, size_t bytes) {
   usbdev_t *u = papplDeviceGetData(device);
   int got = 0;
-  if (!u || !u->read_endp) return -1;
+  if (!u || !u->handle || !u->read_endp) return -1;
   int err = libusb_bulk_transfer(u->handle, u->read_endp, buffer, (int)bytes, &got, 1000);
+  if (err == LIBUSB_ERROR_NO_DEVICE) {
+    if (!u->gone) papplDeviceError(device, "Unable to read from the printer: %s", libusb_strerror(err));
+    u->gone = true;
+    return -1;
+  }
   if (err < 0 && err != LIBUSB_ERROR_TIMEOUT) {
     papplDeviceError(device, "Unable to read from the printer: %s", libusb_strerror(err));
-    return -1;
+    struct timespec ts = {1, 0};
+    nanosleep(&ts, NULL);
+    return got > 0 ? got : 0;
   }
   return got;
 }
 
 static char *usb_id(pappl_device_t *device, char *buffer, size_t bufsize) {
   usbdev_t *u = papplDeviceGetData(device);
-  if (!u) return NULL;
+  if (!u || !u->handle) return NULL;
   if (get_device_id(u->handle, u->conf_index, u->iface, u->altset, buffer, bufsize) <= 0 || !buffer[0])
     papplCopyString(buffer, u->device_id, bufsize);
   return buffer;
