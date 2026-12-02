@@ -40,16 +40,22 @@ PKG_CONFIG ?= pkg-config
 VERSION ?= 0.2
 VERSION_CFLAGS = -DSP211_APP_VERSION='"$(VERSION)"'
 
-PAPPL_CFLAGS = $(shell $(PKG_CONFIG) --cflags pappl 2>/dev/null)
-PAPPL_LIBS   = $(shell $(PKG_CONFIG) --libs pappl 2>/dev/null || echo -lpappl -lcups)
-USB_CFLAGS   = -DHAVE_LIBUSB $(shell $(PKG_CONFIG) --cflags libusb-1.0 2>/dev/null)
-USB_LIBS     = $(shell $(PKG_CONFIG) --libs libusb-1.0 2>/dev/null || echo -lusb-1.0)
+# make before 4.4 does not pass a variable of its command line to $(shell).
+PKGC = $(if $(PKG_CONFIG_PATH),PKG_CONFIG_PATH='$(PKG_CONFIG_PATH)') $(PKG_CONFIG)
+
+# PAPPL 1.4 adds device types of its own that 1.3 does not (see
+# src/sp211_usbdev.c).
+PAPPL_CFLAGS = $(shell $(PKGC) --cflags pappl 2>/dev/null) \
+    $(shell $(PKGC) --atleast-version=1.4 pappl 2>/dev/null && echo -DSP211_PAPPL_NETWORK_SCHEMES)
+PAPPL_LIBS   = $(shell $(PKGC) --libs pappl 2>/dev/null || echo -lpappl -lcups)
+USB_CFLAGS   = -DHAVE_LIBUSB $(shell $(PKGC) --cflags libusb-1.0 2>/dev/null)
+USB_LIBS     = $(shell $(PKGC) --libs libusb-1.0 2>/dev/null || echo -lusb-1.0)
 # MQTT for Home Assistant (Debian/Ubuntu: libmosquitto-dev). Left out when the
 # library is missing; MQTT=no leaves it out, MQTT=yes requires it.
-MQTT ?= $(shell $(PKG_CONFIG) --exists libmosquitto 2>/dev/null && echo yes || echo no)
+MQTT ?= $(shell $(PKGC) --exists libmosquitto 2>/dev/null && echo yes || echo no)
 ifeq ($(MQTT),yes)
-MQTT_CFLAGS  = -DHAVE_MOSQUITTO $(shell $(PKG_CONFIG) --cflags libmosquitto 2>/dev/null)
-MQTT_LIBS    = $(shell $(PKG_CONFIG) --libs libmosquitto 2>/dev/null || echo -lmosquitto)
+MQTT_CFLAGS  = -DHAVE_MOSQUITTO $(shell $(PKGC) --cflags libmosquitto 2>/dev/null)
+MQTT_LIBS    = $(shell $(PKGC) --libs libmosquitto 2>/dev/null || echo -lmosquitto)
 endif
 
 all: build/sp211-printer-app build/lilo2check
@@ -88,9 +94,10 @@ test: build/test_status build/test_encoder build/lilo2check
 # End-to-end test (tests/test_e2e.py), not part of "make test": it needs PAPPL.
 # The application is built again with tests/fake_libusb.c in place of libusb, as
 # a library of the same name that the loader takes instead of the real one,
-# also for libpappl. None of it goes into build/sp211-printer-app. PKG_CONFIG
-# and PKG_CONFIG_PATH choose the PAPPL tested. Always compiled again: make would
-# not see that they changed.
+# also for libpappl; the rpath makes it so when the program is run by hand.
+# None of it goes into build/sp211-printer-app. PKG_CONFIG and PKG_CONFIG_PATH
+# choose the PAPPL tested. Always compiled again: make would not see that they
+# changed.
 E2E = build/e2e
 e2e: E2E_FLAGS =
 e2e-references: E2E_FLAGS = --update
@@ -99,11 +106,12 @@ e2e e2e-references: build/lilo2check
 	$(CC) $(CFLAGS) -fPIC -shared $(USB_CFLAGS) $(CPPFLAGS) $(LDFLAGS) \
 	    -Wl,-soname,libusb-1.0.so.0 -o $(E2E)/libusb-1.0.so.0 tests/fake_libusb.c -lpthread
 	$(CC) $(CFLAGS) $(VERSION_CFLAGS) -Isrc -I$(JBIG) $(PAPPL_CFLAGS) $(USB_CFLAGS) \
-	    $(MQTT_CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $(E2E)/sp211-e2e \
+	    $(MQTT_CFLAGS) $(CPPFLAGS) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN' -o $(E2E)/sp211-e2e \
 	    $(APP_SRC) $(ENCODER) $(STATUS) \
 	    $(E2E)/libusb-1.0.so.0 $(PAPPL_LIBS) $(MQTT_LIBS) -lpthread
 	python3 tests/test_e2e.py $(E2E_FLAGS) \
-	    --libdir="$$($(PKG_CONFIG) --variable=libdir pappl)"
+	    --libdir="$$($(PKGC) --variable=libdir pappl)" \
+	    --pappl-version="$$($(PKGC) --modversion pappl)"
 
 # Only after an intended change of the encoder's output.
 references: build/test_encoder build/lilo2check

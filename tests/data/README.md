@@ -44,21 +44,13 @@ that page, then prints a warning and the line that the build gives, and does
 not fail for it. Every other line is compared as usual, and a page with no line at
 all fails.
 
-The 1200x600 dpi pages (`*-1200`) are pending. To write their references, take
-the lines that a build prints under "byte-for-byte comparison SKIPPED" and put
-each one in place of its `pending` line:
-
-1. on GitHub, push the commit to the `dev` branch: the "OpenWrt" workflow then
-   runs the tests, and the step "Run the tests under qemu" of its three "test"
-   jobs prints the lines. The "Package" workflow does not run on a push to
-   `dev`; started by hand on that branch (Actions, "Package", "Run workflow"),
-   it prints them in the step "Build and test the package", on amd64 and
-   arm64;
-2. all the jobs must print the same lines;
-3. copy them into `lilo2.sha256` and commit. `make test` then compares these
-   pages too, and the warning is gone.
-
-On a Linux machine, `make references` writes them directly, as below.
+No page is pending now. To write the reference of a pending page, take the
+line that a build prints under "byte-for-byte comparison SKIPPED" and put it in
+place of its `pending` line. A push to the `dev` branch runs the tests on
+GitHub: the "Package" workflow (step "Test the build from source (PAPPL
+1.3.1)", amd64 and arm64) and the "OpenWrt" workflow (step "Run the tests
+under qemu" of its "test" jobs). All the jobs must print the same line. On a
+Linux machine, `make references` writes it directly, as below.
 
 A pending reference checks the dots, not the bytes: it is to be replaced
 before the change goes to `main`.
@@ -83,8 +75,8 @@ a commit whose output is known to be good, and commit the file together with
 the change that explains it.
 
 Without a Linux machine, use the "Package" workflow of GitHub Actions: while
-the file does not exist, the log of its step "Build and test the package"
-ends the encoder test with the lines of `lilo2.sha256`. Copy them into the
+the file does not exist, the log of its step "Test the build from source
+(PAPPL 1.3.1)" ends the encoder test with the lines of `lilo2.sha256`. Copy them into the
 file. The amd64 and arm64 jobs must give the same lines. Once the file
 exists, a changed stream fails the test, and the log shows the new SHA-256
 of each page that changed.
@@ -115,12 +107,18 @@ sudo apt install build-essential pkg-config libpappl-dev libusb-1.0-0-dev cups-i
 make e2e
 ```
 
-`PKG_CONFIG` or `PKG_CONFIG_PATH` choose the PAPPL tested, which the test
-prints:
+`PKG_CONFIG` or `PKG_CONFIG_PATH` choose the PAPPL tested. The test prints
+the version the server announces, and checks that it is that of this PAPPL:
+Debian's shared `libpappl`, or a static one, such as that of the package:
 
 ```
-make e2e PKG_CONFIG_PATH=/opt/pappl/lib/pkgconfig
+sh packaging/pappl/build.sh "$PWD/build/pappl"
+make e2e PKG_CONFIG_PATH="$PWD/build/pappl/lib/pkgconfig"
 ```
+
+(`packaging/pappl/build.sh` lists the Debian packages it needs; it downloads
+the release archive of PAPPL.) The "Package" workflow runs the test with both,
+on amd64 and arm64.
 
 The streams must be the same with every PAPPL. `make e2e-references` rewrites
 `e2e.sha256`: only after an intended change of what is sent to the printer.
@@ -137,3 +135,25 @@ uses neither the settings, the state nor the local socket of an installed
 service. `SP211_E2E_KEEP=1` keeps its temporary folder (logs, bytes
 received); the last streams are in `build/e2e/*.prn`.
 
+# The update and rollback test
+
+`tests/test_upgrade.py` takes an installation made by a build on PAPPL 1.3.1
+over to the package's build, then back, with the same simulated printer:
+
+```
+make e2e
+python3 tests/test_upgrade.py --old OLD-BINARY --new NEW-BINARY
+```
+
+The old binary is a released package's (`dpkg-deb -x`), or `build/e2e/sp211-e2e`
+copied elsewhere after a `make e2e` on Debian's PAPPL. It checks that the new
+one keeps the queue, its `printer-uuid` and URIs, the settings, the TLS
+certificate, the web interface as a client of the network sees it, the job
+history and a job left waiting in the spool; and that after the change the
+package's `postrm` makes to the state file, the old one reads it all back.
+
+As root, it writes the test certificate to `/etc/cups/ssl`, where an installed
+service keeps its own: run it in a container (the "update" job of the "Package"
+workflow does, after updating an installed 1.0.0 with `apt`) or a sandbox that
+hides that folder. It needs an address of the machine other than `127.0.0.1`
+(`--address`).

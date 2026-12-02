@@ -1,7 +1,10 @@
 # OpenWrt feed
 
 An OpenWrt package feed for the Printer Application, next to the Debian
-package. Debian and the LXC container do not use anything here.
+package. Debian and the LXC container install nothing from here; the build of
+the Debian package only reads the PAPPL version and the SHA-256 of its archive
+from `pappl/Makefile` (`packaging/pappl/build.sh`), so that both build the same
+PAPPL.
 
 **Status: not built yet.** These Makefiles have been written and read, not
 run through an OpenWrt SDK. Nothing has been tried on a device. The first

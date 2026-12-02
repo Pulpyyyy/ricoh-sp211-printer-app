@@ -426,9 +426,32 @@ static char *usb_id(pappl_device_t *device, char *buffer, size_t bufsize) {
   return buffer;
 }
 
+#ifdef SP211_PAPPL_NETWORK_SCHEMES
+/* PAPPL 1.4 adds its own device types (file, network) beside a scheme that the
+ * application registers; 1.3 does not. They are replaced by ones that list
+ * nothing and open nothing, so that this application keeps driving USB
+ * printers only with every PAPPL: no search of the network, and no queue that
+ * writes to a file of the machine. */
+static bool refused_open(pappl_device_t *device, const char *device_uri, const char *name) {
+  (void)name;
+  papplDeviceError(device, "Only USB printers are supported, not '%s'.", device_uri);
+  return false;
+}
+
+static void refuse_other_schemes(void) {
+  static const char *const schemes[] = {"file", "dnssd", "snmp", "socket"};
+  for (size_t i = 0; i < sizeof schemes / sizeof schemes[0]; i++)
+    papplDeviceAddScheme(schemes[i], PAPPL_DEVTYPE_CUSTOM_LOCAL, NULL, refused_open, NULL, NULL,
+                         NULL, NULL, NULL);
+}
+#endif
+
 void sp211_usbdev_register(void) {
   papplDeviceAddScheme("usb", PAPPL_DEVTYPE_USB, usb_list, usb_open, usb_close, usb_read, usb_write,
                        NULL, usb_id);
+#ifdef SP211_PAPPL_NETWORK_SCHEMES
+  refuse_other_schemes();
+#endif
 }
 
 #endif /* HAVE_LIBUSB */

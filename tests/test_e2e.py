@@ -21,6 +21,7 @@ SP211_E2E_KEEP=1 keeps the temporary folder.
 import argparse
 import ctypes
 import hashlib
+import http.client
 import os
 import plistlib
 import shutil
@@ -169,7 +170,9 @@ def die_with_parent():
 class Run:
     """The folders, the environment and the server of one test."""
 
-    def __init__(self, libdir):
+    def __init__(self, libdir, pappl_version=""):
+        self.app_path = APP
+        self.pappl_version = pappl_version
         self.dir = tempfile.mkdtemp(prefix="sp211-e2e-")
         self.usb = os.path.join(self.dir, "usb")
         self.spool = os.path.join(self.dir, "spool")
@@ -191,15 +194,21 @@ class Run:
             # no D-Bus, so that the test's queue is not announced by Avahi
             "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=" + os.path.join(self.dir, "no-dbus"),
         }
-        # PAPPL's local socket: fixed for root, in TMPDIR otherwise
-        name = os.path.basename(APP)
-        self.socket = (f"/run/{name}.sock" if os.getuid() == 0
-                       else os.path.join(self.dir, f"{name}{os.getuid()}.sock"))
+        self.socket = self.socket_path()
         self.port = None
         self.server = None
 
+    def socket_path(self):
+        """PAPPL's local socket: fixed for root, in TMPDIR otherwise."""
+        name = os.path.basename(self.app_path)
+        return (f"/run/{name}.sock" if os.getuid() == 0
+                else os.path.join(self.dir, f"{name}{os.getuid()}.sock"))
+
+    def state_options(self):
+        return ["-o", f"state-file={os.path.join(self.dir, 'printer.state')}"]
+
     def app(self, *args):
-        result = subprocess.run([APP, *args], env=self.env, cwd=self.dir, timeout=60,
+        result = subprocess.run([self.app_path, *args], env=self.env, cwd=self.dir, timeout=60,
                                 capture_output=True, text=True)
         check(result.returncode == 0,
               f"{' '.join(args)}: exit status {result.returncode}\n{result.stdout}{result.stderr}")
@@ -225,9 +234,8 @@ class Run:
                     self.port = s.getsockname()[1]
         with open(self.output, "ab") as out:
             self.server = subprocess.Popen(
-                [APP, "server", "-o", f"server-port={self.port}",
-                 "-o", f"spool-directory={self.spool}",
-                 "-o", f"state-file={os.path.join(self.dir, 'printer.state')}",
+                [self.app_path, "server", "-o", f"server-port={self.port}",
+                 "-o", f"spool-directory={self.spool}", *self.state_options(),
                  "-o", f"log-file={self.log}", "-o", "log-level=info"],
                 env=self.env, cwd=self.dir, stdin=subprocess.DEVNULL, stdout=out,
                 stderr=out, start_new_session=True, preexec_fn=die_with_parent)
@@ -245,14 +253,14 @@ class Run:
 
         wait_for(ready, 30, "the server does not answer")
 
-    def stop(self):
+    def stop(self, seconds=30):
         if self.server is None or self.server.poll() is not None:
             return
         self.server.send_signal(signal.SIGTERM)
         try:
-            self.server.wait(30)
+            self.server.wait(seconds)
         except subprocess.TimeoutExpired:
-            raise Failure("the server did not stop within 30 s of SIGTERM") from None
+            raise Failure(f"the server did not stop within {seconds} s of SIGTERM") from None
 
     def kill(self):
         if self.server is not None:
@@ -262,18 +270,41 @@ class Run:
                 pass
             self.server.wait(30)
 
-    def check_libraries(self):
-        """The server runs with the fake libusb alone, and the PAPPL asked for."""
+    def mapped(self):
         with open(f"/proc/{self.server.pid}/maps", encoding="utf-8") as f:
-            mapped = {line.split(None, 5)[5].strip() for line in f if line.count("/")}
+            return {line.split(None, 5)[5].strip() for line in f if line.count("/")}
+
+    def server_header(self):
+        """The Server header, which names the PAPPL the server is made of."""
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.request("GET", "/")
+            return connection.getresponse().getheader("Server", "")
+        finally:
+            connection.close()
+
+    def check_libraries(self):
+        """The server runs with the fake libusb alone, and the PAPPL asked for:
+        the shared library of --libdir, or the static one when that folder has
+        no libpappl.so."""
+        mapped = self.mapped()
         usb = sorted(p for p in mapped if "libusb" in os.path.basename(p))
         check(usb == [os.path.realpath(FAKE_USB)], f"libusb loaded: {usb}")
         pappl = sorted(p for p in mapped if os.path.basename(p).startswith("libpappl"))
-        check(len(pappl) == 1, f"libpappl loaded: {pappl}")
-        if self.libdir:
-            check(os.path.dirname(pappl[0]) == os.path.realpath(self.libdir),
-                  f"libpappl loaded from {pappl[0]}, not from {self.libdir}")
-        print(f"e2e: {pappl[0]}, fake libusb only")
+        if self.libdir and not os.path.exists(os.path.join(self.libdir, "libpappl.so")):
+            check(not pappl, f"a static build loads {pappl}")
+            where = "static libpappl"
+        else:
+            check(len(pappl) == 1, f"libpappl loaded: {pappl}")
+            if self.libdir:
+                check(os.path.dirname(pappl[0]) == os.path.realpath(self.libdir),
+                      f"libpappl loaded from {pappl[0]}, not from {self.libdir}")
+            where = pappl[0]
+        header = self.server_header()
+        if self.pappl_version:
+            check(f"PAPPL/{self.pappl_version} " in header,
+                  f"Server header '{header}', not PAPPL {self.pappl_version}")
+        print(f"e2e: {header}; {where}, fake libusb only")
 
     def violations(self):
         return read(os.path.join(self.usb, "violations.log")).decode(errors="replace")
@@ -304,7 +335,7 @@ def wait_for(test, seconds, message):
 
 # ---- IPP --------------------------------------------------------------------
 
-def ipp(run, operation, attributes="", filename=None):
+def ipp(run, operation, attributes="", filename=None, scheme="ipp", host="127.0.0.1"):
     """One IPP request with ipptool; returns the response's attributes."""
     request = os.path.join(run.dir, "request.test")
     with open(request, "w", encoding="utf-8") as f:
@@ -323,7 +354,7 @@ def ipp(run, operation, attributes="", filename=None):
     command = ["ipptool", "-X", "-T", "30"]
     if filename:
         command += ["-f", filename]
-    command += [f"ipp://127.0.0.1:{run.port}/ipp/print/{PRINTER}", request]
+    command += [f"{scheme}://{host}:{run.port}/ipp/print/{PRINTER}", request]
     result = subprocess.run(command, env=run.env, timeout=90, capture_output=True)
     try:
         test = plistlib.loads(result.stdout)["Tests"][0]
@@ -441,14 +472,16 @@ def print_job(run, name, started):
 
 def test(run):
     started = int(time.time())
-    devices = run.app("devices").split()
+    run.start()
+    # before anything else uses a device: no real libusb
+    run.check_libraries()
+    # PAPPL 1.4 asks the running server for its devices; 1.3 lists them itself
+    devices = [d for d in run.app("devices").split() if d.startswith("usb://")]
     check(len(devices) == 1 and devices[0].startswith("usb://RICOH")
           and devices[0].endswith("?serial=E2E0000001"), f"devices: {devices}")
     uri = devices[0]
     print(f"e2e: simulated printer {uri}")
 
-    run.start()
-    run.check_libraries()
     run.app("add", "-d", PRINTER, "-m", "ricoh_sp211", "-v", uri)
     # The firmware version list is set when the saved printer is loaded (see
     # system_cb()), so it shows after a restart.
@@ -461,12 +494,21 @@ def test(run):
              "the printer is not idle after the jobs")
     run.stop()
     check(run.server.returncode == 0, f"the server ended with status {run.server.returncode}")
+
+    # With no server running, PAPPL 1.4 starts one of its own to list the
+    # devices, which stays: the command's output must still end (app() waits
+    # for it, a minute at most).
+    check(uri in run.app("devices").split(), "devices, with no server running")
+    if run.socket_answers():
+        run.app("shutdown")
+        wait_for(lambda: not run.socket_answers(), 90, "the private server does not stop")
     return digests
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--libdir", default="", help="folder of the libpappl to test with")
+    parser.add_argument("--pappl-version", default="", help="version of that PAPPL")
     parser.add_argument("--update", action="store_true",
                         help="write the references instead of checking them")
     args = parser.parse_args()
@@ -485,7 +527,7 @@ def main():
         signal.signal(signum, interrupted)
     signal.alarm(DEADLINE)
 
-    run = Run(args.libdir)
+    run = Run(args.libdir, args.pappl_version)
     status = 1
     try:
         digests = test(run)

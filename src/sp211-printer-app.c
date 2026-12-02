@@ -52,6 +52,7 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pappl/pappl.h>
 #include <pthread.h>
 #include <signal.h>
@@ -1191,6 +1192,19 @@ static pappl_system_t *system_cb(int num_options, cups_option_t *options, void *
   const char *name = cupsGetOption("server-name", num_options, options);
   int port = 0;
   pappl_loglevel_t loglevel = PAPPL_LOGLEVEL_WARN;
+  /* A server that PAPPL starts by itself for a command, when none runs, is
+   * reached through its local socket only: it does not listen to the network.
+   * It stays running with the outputs of that command, which would leave a
+   * "$(sp211-printer-app devices)" waiting for ever (PAPPL 1.4 starts one for
+   * "devices" too): they are let go. */
+  bool private_server = cupsGetOption("private-server", num_options, options) != NULL;
+  if (private_server) {
+    int null = open("/dev/null", O_RDWR);
+    if (null >= 0) {
+      for (int fd = 0; fd <= 2; fd++) dup2(null, fd);
+      if (null > 2) close(null);
+    }
+  }
 
   if ((val = cupsGetOption("server-port", num_options, options)) != NULL) port = atoi(val);
   if ((val = cupsGetOption("log-level", num_options, options)) != NULL) {
@@ -1205,15 +1219,19 @@ static pappl_system_t *system_cb(int num_options, cups_option_t *options, void *
   else
     papplCopyString(state_file, "/var/lib/sp211-printer-app.state", sizeof state_file);
 
+  /* WEB_REMOTE: without it, PAPPL 1.4 serves the buttons and the settings
+   * pages of the web interface to the machine itself only; 1.3 serves them to
+   * the network and ignores the option. */
   pappl_system_t *system =
       papplSystemCreate(PAPPL_SOPTIONS_MULTI_QUEUE | PAPPL_SOPTIONS_WEB_INTERFACE |
-                            PAPPL_SOPTIONS_WEB_LOG | PAPPL_SOPTIONS_WEB_SECURITY,
+                            PAPPL_SOPTIONS_WEB_LOG | PAPPL_SOPTIONS_WEB_SECURITY |
+                            PAPPL_SOPTIONS_WEB_REMOTE,
                         name ? name : "SP 211 Printer App", port, "_print,_universal", spooldir,
                         logfile ? logfile : "-", loglevel,
                         cupsGetOption("auth-service", num_options, options), false);
   if (!system) return NULL;
 
-  papplSystemAddListeners(system, NULL);
+  if (!private_server) papplSystemAddListeners(system, NULL);
   if (hostname) papplSystemSetHostName(system, hostname);
   papplSystemSetPrinterDrivers(system, (int)COUNT(drivers), drivers, autoadd_cb, NULL,
                                driver_cb, data);
