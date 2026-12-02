@@ -12,12 +12,33 @@ below).
 | `src/sp211-printer-app.c`, `src/sp211_*.c`, `src/sp211_*.h`, `homeassistant/`, `tools/`, `tests/`, `docs/`, `packaging/`, `Makefile` | written for this project | GPL-2.0-or-later |
 | `src/sp211-printer-app.c`: paper sizes, media types, margins | taken from the PPD of the same repository, © 2026 Alexandru Hrisca | GPL-2.0-or-later |
 
-Libraries linked at build time and not included here: PAPPL (Apache-2.0),
-libcups (Apache-2.0 with an exception that permits linking with GPL-2.0
-software), libusb (LGPL-2.1-or-later) and, for MQTT, libmosquitto (dual
-licensed EPL-2.0 or EDL-1.0; the Eclipse Distribution License 1.0 is the
+Libraries linked at build time and not included in this repository: PAPPL
+(Apache-2.0), libcups (Apache-2.0 with an exception that permits linking with
+GPL-2.0 software), libusb (LGPL-2.1-or-later) and, for MQTT, libmosquitto
+(dual licensed EPL-2.0 or EDL-1.0; the Eclipse Distribution License 1.0 is the
 BSD 3-clause license, compatible with the GNU GPL, and is the one relied on
 here).
+
+## PAPPL in the Debian package
+
+The binary of the Debian package contains PAPPL: version 1.4.13, linked
+statically, © 2020-2026 Michael R Sweet, © 2007-2019 Apple Inc.,
+© 1997-2007 Easy Software Products, under the Apache License 2.0 with the
+exceptions of its `NOTICE` file. It is built by `packaging/pappl/build.sh`
+from the release archive
+<https://github.com/michaelrsweet/pappl/releases/download/v1.4.13/pappl-1.4.13.tar.gz>
+(its SHA-256 is `PKG_HASH` in `packaging/openwrt/pappl/Makefile`), changed by
+`packaging/pappl/hostname.patch` in one function: the default host name. The
+package holds PAPPL's `LICENSE` and `NOTICE` and the patch, as
+`PAPPL-LICENSE`, `PAPPL-NOTICE` and `PAPPL-hostname.patch` in
+`/usr/share/doc/sp211-printer-app/`. The shared libraries that PAPPL uses
+(libcups, libavahi, GnuTLS, libjpeg-turbo, libpng, libusb, PAM, zlib) are
+Debian's; the package depends on them.
+
+A build from source links the PAPPL of the machine (Debian's `libpappl`), and
+the OpenWrt packages build PAPPL as a separate shared library.
+
+## The binary
 
 `src/sp211-printer-app.c` is linked with PAPPL, whose Apache License 2.0 has
 no such exception. The Apache License 2.0 is compatible with version 3 of the GNU GPL

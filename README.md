@@ -45,16 +45,63 @@ sudo sp211-printer-app add -d SP211 -m ricoh_sp211 \
      -v "$(sp211-printer-app devices | grep -m1 -o 'usb://RICOH[^ ]*')"
 ```
 
-`apt` installs the libraries it needs (PAPPL, libusb) and the package starts
-the service. The packages are built by GitHub Actions in a Debian 13
-container, with the tests run before packaging (`packaging/build-deb.sh`).
+`apt` installs the libraries it needs and the package starts the service. The
+packages are built by GitHub Actions in a Debian 13 container, with the tests
+run before packaging (`packaging/build-deb.sh`).
+
+The packages made from now on contain PAPPL 1.4.13, linked statically, in
+place of Debian's `libpappl` 1.3.1 (the release 1.0.0 uses Debian's). It is
+built from the official release archive, with one change, the default host name
+(`packaging/pappl/`). Debian's security updates therefore do not reach PAPPL
+here: its fixes come with new versions of this package. **Not tried on the
+printer.**
+
+#### Updating an installation
+
+```
+sudo apt install ./sp211-printer-app_*.deb
+```
+
+The service restarts: not during a print job. `/etc/default/sp211-printer-app`
+and `/var/lib/sp211-printer-app` are kept; the old `libpappl1t64` stays
+installed until `apt autoremove`. Tested without a printer, on a simulated one,
+from 1.0.0 and from a build on PAPPL 1.3.1 (`tests/test_upgrade.py`): the new
+version keeps the queue, its `printer-uuid` and URIs, the settings, the job
+history, a job left waiting in the spool, the TLS certificate (IPPS, HTTPS)
+and the web interface. Not tried on an installation in use, nor with Windows,
+macOS or phones.
+
+What changes with PAPPL 1.4.13 (from its sources):
+
+- the service also listens on IPv6, on the same port, not only on IPv4. The
+  web interface asks for no password unless you set one: if the machine has a
+  public IPv6 address, check that your firewall keeps the port closed to the
+  Internet;
+- a queue that you stopped stays stopped after a restart (see
+  [Printer that cannot be reached, and restarts](#printer-that-cannot-be-reached-and-restarts));
+- over IPP, `printer-uri-supported` and `uri-security-supported` give the URI
+  of the connection used (`ipp` or `ipps`), no longer both;
+- `sp211-printer-app devices` asks the running service. If none runs, it
+  starts a private one, reached from this machine only, which stays running
+  until `sp211-printer-app shutdown`.
+
+**Going back** to a version on Debian's PAPPL (1.0.0), with
+`sudo apt install --allow-downgrades ./sp211-printer-app_1.0.0_ARCH.deb`, keeps
+the queue and its settings: the package replaced removes from the state file
+what PAPPL 1.3.1 rejects. By another way (package removed then installed again,
+or a build from source), PAPPL 1.3.1 loses the queue unless you do the same
+first, with the service stopped:
+
+```
+sudo sed -i '/^<Printer /s/ state="[0-9]*"//' /var/lib/sp211-printer-app/sp211-printer-app.state
+```
 
 #### Development build
 
 The latest packages of the `dev` branch are in the
 [dev-build](https://github.com/Pulpyyyy/ricoh-sp211-printer-app/releases/tag/dev-build)
 prerelease, replaced after each push to that branch once both architectures
-are built and tested by GitHub Actions. They have **not been tested on the
+are built and tested by GitHub Actions, the update from 1.0.0 included. They have **not been tested on the
 printer**. To install or update, as root, without a GitHub account (for arm64,
 replace `amd64` in the address):
 
@@ -66,7 +113,7 @@ apt install --allow-downgrades /tmp/sp211.deb
 `--allow-downgrades` is needed because their version, `0.0.0~git...`, which
 ends with the commit, is older for `apt` than any release. The installation
 restarts the service: do not run it during a print job. A new queue is added as
-above.
+above; an existing one is kept.
 
 ### From source
 
@@ -81,6 +128,11 @@ sudo systemctl enable --now sp211-printer-app
 sudo sp211-printer-app add -d SP211 -m ricoh_sp211 \
      -v "$(sp211-printer-app devices | grep -m1 -o 'usb://RICOH[^ ]*')"
 ```
+
+This builds on Debian's PAPPL 1.3.1, which stays supported and tested. To build
+on the PAPPL of the packages instead, run
+`sh packaging/pappl/build.sh "$PWD/build/pappl"` (the script lists the packages
+it needs), then `make PKG_CONFIG_PATH="$PWD/build/pappl/lib/pkgconfig"`.
 
 The application announces its version over IPP and MQTT: 0.2 by default, or
 the one given with `make VERSION=x.y.z` (after `make clean` if it was already
@@ -276,7 +328,7 @@ there twice on purpose):
 
 - When PAPPL picks the resolution itself (a JPEG or PNG document it renders,
   sent without `printer-resolution`), it takes the "Offered" column: with
-  PAPPL 1.3.1 (Debian 13) and 1.4.13 (OpenWrt), the first value of the list
+  PAPPL 1.3.1 (Debian 13) and 1.4.13 (packages, OpenWrt), the first value of the list
   for draft, the middle one for normal and the last one for high. With only
   600 and 1200 in the list, normal quality would get 1200 too.
 - PAPPL builds the AirPrint resolutions (`urf-supported`) from the last two
@@ -429,10 +481,11 @@ queue is stopped, the machine restarts, then the printer is switched on; the
 queue is resumed, and so are the jobs waiting in it. While the printer is
 still off after the restart, the queue stays stopped.
 
-With PAPPL 1.4.13 only, a queue that a version without this file stopped, and
-that PAPPL saved as stopped, has to be resumed by hand once. PAPPL 1.3.1 does
-not save that state: the restart that comes with the update loads the queue
-back idle.
+An update from a version on PAPPL 1.3.1 needs nothing more: PAPPL 1.3.1 does
+not save the state of the queue, so the restart that comes with the update
+loads it back idle. On PAPPL 1.4.13 (for example OpenWrt), a queue that a
+version without this file stopped, and that PAPPL saved as stopped, has to be
+resumed by hand once.
 
 A job may start just as the application stops the queue. PAPPL then stops the
 queue when that job ends. Until then, the application leaves the queue alone;
@@ -444,14 +497,15 @@ application does not resume it (except in the case of a
 What a restart keeps of your stop depends on PAPPL (from the sources of its
 `v1.3.1` and `v1.4.13` tags):
 
-- **PAPPL 1.3.1** (Debian 13, also in the LXC container) does not save the
-  state of the queue: after a restart, a queue that you had stopped is idle
-  again. If the printer cannot be reached then, the application stops it as
-  any idle queue, and resumes it when the printer answers. Stop it again
-  after a restart if needed;
-- **PAPPL 1.4.13** (OpenWrt) saves it, and loads the queue back stopped.
-  Stopping the queue does not by itself make PAPPL save its state, though:
-  if nothing else makes it save before the service ends, your stop is lost.
+- **PAPPL 1.4.13** (the Debian packages, also in the LXC container, and
+  OpenWrt) saves the state of the queue, and loads it back stopped. Stopping
+  the queue does not by itself make PAPPL save its state, though: if nothing
+  else makes it save before the service ends, your stop is lost;
+- **PAPPL 1.3.1** (a build from source on Debian 13, and the release 1.0.0)
+  does not save it: after a restart, a queue that you had stopped is idle
+  again. If the printer cannot be reached then, the application stops it as any
+  idle queue, and resumes it when the printer answers. Stop it again after a
+  restart if needed.
 
 PAPPL does not tell the application who stopped a queue. So:
 
@@ -515,7 +569,9 @@ dashboard.
 
 ## Status
 
-Tested on one printer: Ricoh SP 211, firmware V1.06, Debian 13, PAPPL 1.3.1.
+Tested on one printer: Ricoh SP 211, firmware V1.06, Debian 13. The lines
+"verified" below were verified with PAPPL 1.3.1 (Debian's), and **have not been
+verified again with PAPPL 1.4.13**, which the packages now contain.
 
 | | State |
 |---|---|
@@ -540,6 +596,8 @@ Tested on one printer: Ricoh SP 211, firmware V1.06, Debian 13, PAPPL 1.3.1.
 | Pages received at 600×300 dpi (for example a CUPS draft sent as PWG raster) | implemented, not tested on paper |
 | Manual duplex | not supported yet |
 | Cover open, jams in progress | not available: the printer does not transmit them |
+| PAPPL 1.4.13 in the Debian packages | tested with a simulated printer (encoder streams unchanged); not tested on the printer |
+| Update from PAPPL 1.3.1 and going back (see [Updating an installation](#updating-an-installation)) | tested with a simulated printer; not tried on an installation in use |
 | OpenWrt 25.12 and 24.10 packages | not tested yet: neither built nor tried on a router |
 
 ### Known limits
@@ -551,15 +609,22 @@ devices that come and go from udev; in a container those events never
 arrive, so after the printer was switched off and on (it then comes back
 under a new USB device number) a job waiting for it retried forever. The
 application's USB access looks the devices up again at every open. It is the
-only device type it offers: no network or file devices.
+only device type it offers: no network or file devices. PAPPL 1.4 adds them by
+itself; the application replaces them with ones that find and open nothing (a
+queue added by hand on a `socket://` address is accepted, but never prints).
 
 Data is written to the printer in pieces of 2 KB, and the USB access never
-sends a zero-length transfer. PAPPL's papplDeviceWrite() asks for one when
-given more than its 8 KB buffer while the buffer is empty; the SP 211 then
-keeps the job without printing it and refuses all further data until it is
-switched off and on. PAPPL 1.4.13 fixes this
-([issue #434](https://github.com/michaelrsweet/pappl/issues/434)); Debian 13
-still ships 1.3.1, so the application keeps this workaround.
+sends a zero-length transfer. PAPPL's papplDeviceWrite() up to 1.4.12 asks for
+one when given more than its 8 KB buffer while the buffer is empty; the SP 211
+then keeps the job without printing it and refuses all further data until it is
+switched off and on. PAPPL 1.4.13, in the Debian packages and on OpenWrt, fixes
+this ([issue #434](https://github.com/michaelrsweet/pappl/issues/434)). The
+application keeps its workaround: a build from source still uses Debian's
+1.3.1.
+
+PAPPL (1.3.1 and 1.4.13) processes a PWG or Apple raster document while it
+receives it, even when the queue is stopped; documents of the other formats
+wait in the queue. (From its sources; seen with 1.3.1 on a simulated printer.)
 
 Only 8-bit gray rasters are offered
 (`pwg-raster-document-type-supported` holds `sgray_8`), not 1-bit ones
@@ -574,8 +639,9 @@ from reading the PAPPL sources; no such page has been sent.
 only: PAPPL counts the pages of a job that failed, and its API cannot lower
 the value. It is then ahead of the printer by those pages.
 
-PAPPL 1.3.1 (Debian 13) drops the last digit of numbers in its debug log,
-including in its own messages; printing is not affected.
+PAPPL 1.3.1 (a build from source on Debian 13) drops the last digit of numbers
+in its log, including in the application's messages; printing is not
+affected.
 
 ## Tools
 
@@ -597,8 +663,9 @@ including in its own messages; printing is not affected.
   compares the bytes sent to the printer with references. It needs PAPPL,
   libusb's header and `ipptool` (`cups-ipp-utils`), no printer; `make test`
   still needs neither PAPPL nor libusb. The "Package" workflow runs it on
-  amd64 and arm64. It shows that nothing has changed, not that the printer
-  accepts the stream.
+  amd64 and arm64, with Debian's PAPPL 1.3.1 and with the static 1.4.13 of the
+  packages, then runs the update and rollback test (`tests/test_upgrade.py`).
+  It shows that nothing has changed, not that the printer accepts the stream.
 - [docs/STATUS_PROTOCOL.md](docs/STATUS_PROTOCOL.md): the status packet, the
   counter registers, the printer's job log, and what is known not to work,
   including the zero-length transfer above.
@@ -610,7 +677,8 @@ including in its own messages; printing is not affected.
 ## License
 
 GPL-2.0-or-later for the source files; the `sp211-printer-app` binary, linked
-with PAPPL (Apache-2.0), is distributed under GPL-3.0-or-later. The encoder
+with PAPPL (Apache-2.0; statically in the Debian packages), is distributed
+under GPL-3.0-or-later. The encoder
 comes from
 [Creative8428/ricoh-sp211-driver](https://github.com/Creative8428/ricoh-sp211-driver);
 see [NOTICE.md](NOTICE.md) for the origin and license of each part.

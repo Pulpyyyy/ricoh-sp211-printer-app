@@ -1,7 +1,8 @@
 # Builds the Debian 13 packages (amd64 and arm64) on every push to main or dev
-# and on every pull request, with the end-to-end test ("make e2e"); on a version
-# tag (v1.2.3) also attaches them to a GitHub release, and on dev to the
-# "dev-build" prerelease.
+# and on every pull request, with the end-to-end test ("make e2e") on Debian's
+# PAPPL 1.3.1 and on the static one of the packages, then updates an installed
+# 1.0.0 to them and goes back; on a version tag (v1.2.3) also attaches them to
+# a GitHub release, and on dev to the "dev-build" prerelease.
 name: Package
 
 on:
@@ -27,11 +28,15 @@ jobs:
     runs-on: ${{ matrix.runner }}
     container: debian:trixie
     steps:
+      # libpappl-dev for the build from source; the others for the PAPPL of
+      # the package (packaging/pappl/build.sh).
       - name: Install build dependencies
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential pkg-config libpappl-dev libusb-1.0-0-dev libmosquitto-dev python3 dpkg-dev             ca-certificates git cups-ipp-utils
+            build-essential pkg-config libpappl-dev libusb-1.0-0-dev libmosquitto-dev python3 dpkg-dev \
+            libcups2-dev libcupsimage2-dev libavahi-client-dev libgnutls28-dev libjpeg-dev libpng-dev \
+            libpam0g-dev zlib1g-dev patch curl ca-certificates git cups-ipp-utils
 
       - uses: actions/checkout@v4
 
@@ -45,14 +50,25 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # The build from source, on Debian's PAPPL 1.3.1: unit tests, and the
+      # application against a simulated USB printer (tests/test_e2e.py), with
+      # MQTT, with no broker set.
+      - name: Test the build from source (PAPPL 1.3.1)
+        timeout-minutes: 15
+        run: |
+          make MQTT=yes
+          make test
+          make e2e MQTT=yes
+
       - name: Build and test the package
+        timeout-minutes: 20
         run: sh packaging/build-deb.sh "${{ steps.version.outputs.version }}"
 
-      # The application against a simulated USB printer (tests/test_e2e.py),
-      # built with MQTT as the package is, with no broker set.
-      - name: End-to-end test
+      # The same test on the static PAPPL of the package, which build-deb.sh
+      # leaves in build/pappl; the application is compiled as for the package.
+      - name: End-to-end test of the package build (static PAPPL)
         timeout-minutes: 15
-        run: make e2e MQTT=yes
+        run: make e2e MQTT=yes PKG_CONFIG_PATH="$PWD/build/pappl/lib/pkgconfig"
 
       - name: Show the package
         run: |
@@ -65,13 +81,87 @@ jobs:
           path: build/*.deb
           if-no-files-found: error
 
+  # An installation of the released 1.0.0, on Debian's libpappl, updated to
+  # the package just built, then taken back. The container starts empty: apt
+  # must find every library the new package needs.
+  update:
+    needs: deb
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:trixie
+    env:
+      STATE: /var/lib/sp211-printer-app/sp211-printer-app.state
+    steps:
+      - name: Install what the checks need
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends curl ca-certificates
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sp211-printer-app-${{ matrix.arch }}
+          path: /tmp/new
+
+      - name: Install 1.0.0, then the new package over it
+        run: |
+          mkdir /tmp/old
+          curl -fsSL -o /tmp/old/sp211-printer-app.deb \
+            https://github.com/Pulpyyyy/ricoh-sp211-printer-app/releases/download/v1.0.0/sp211-printer-app_1.0.0_${{ matrix.arch }}.deb
+          apt-get install -y --no-install-recommends /tmp/old/sp211-printer-app.deb
+          cp /usr/bin/sp211-printer-app /tmp/old/binary
+          echo '# kept by the update' >> /etc/default/sp211-printer-app
+          # --allow-downgrades: the version of a development build is lower
+          apt-get install -y --no-install-recommends --allow-downgrades /tmp/new/*.deb
+          grep -qx '# kept by the update' /etc/default/sp211-printer-app
+          apt-get check
+          ldd /usr/bin/sp211-printer-app > /tmp/ldd
+          if grep -E 'not found|libpappl' /tmp/ldd; then exit 1; fi
+          grep -aq 'PAPPL/1\.4\.[0-9]* CUPS' /usr/bin/sp211-printer-app
+
+      - name: Install the tools of the update test
+        run: |
+          apt-get install -y --no-install-recommends \
+            build-essential pkg-config libpappl-dev libusb-1.0-0-dev libmosquitto-dev python3 cups-ipp-utils
+
+      # tests/test_upgrade.py: from 1.0.0, and from the current source built on
+      # PAPPL 1.3.1, to the installed binary and back.
+      - name: Update and rollback test
+        timeout-minutes: 20
+        run: |
+          make e2e MQTT=yes
+          cp build/e2e/sp211-e2e /tmp/old/from-source
+          for old in /tmp/old/binary /tmp/old/from-source; do
+            echo "== from $old"
+            python3 tests/test_upgrade.py --old "$old" --new /usr/bin/sp211-printer-app
+          done
+
+      # The postrm script of the package replaced keeps the state file
+      # readable by PAPPL 1.3.1.
+      - name: Go back to 1.0.0 with apt
+        run: |
+          mkdir -p "$(dirname "$STATE")"
+          printf '%s\n' '<Printer did="x" driver="ricoh_sp211" id="1" name="SP211" state="3" uri="usb://x">' \
+            '</Printer>' > "$STATE"
+          apt-get install -y --no-install-recommends --allow-downgrades /tmp/old/sp211-printer-app.deb
+          grep -qx '<Printer did="x" driver="ricoh_sp211" id="1" name="SP211" uri="usb://x">' "$STATE"
+          grep -qx '# kept by the update' /etc/default/sp211-printer-app
+
   # The latest packages of dev, not tested on the printer, at an address that
   # does not change and needs no GitHub account. The "dev-build" tag follows
   # the published commit; it does not match v*, and the prerelease is never the
   # latest release.
   dev-build:
     if: github.ref == 'refs/heads/dev'
-    needs: deb
+    needs: [deb, update]
     runs-on: ubuntu-24.04
     concurrency:
       group: dev-build
@@ -120,7 +210,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: deb
+    needs: [deb, update]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
