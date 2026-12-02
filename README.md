@@ -589,7 +589,16 @@ including in its own messages; printing is not affected.
 ## Documentation
 
 - [tests/data/README.md](tests/data/README.md): the regression test of the
-  print encoder (part of `make test`) and how to write its references.
+  print encoder (part of `make test`) and the end-to-end test (`make e2e`),
+  and how to write their references.
+- `make e2e` runs the real application against a simulated USB printer
+  (`tests/fake_libusb.c`, `tests/test_e2e.py`): it checks the attributes
+  announced over IPP, prints a PWG raster page and an Apple raster page, and
+  compares the bytes sent to the printer with references. It needs PAPPL,
+  libusb's header and `ipptool` (`cups-ipp-utils`), no printer; `make test`
+  still needs neither PAPPL nor libusb. The "Package" workflow runs it on
+  amd64 and arm64. It shows that nothing has changed, not that the printer
+  accepts the stream.
 - [docs/STATUS_PROTOCOL.md](docs/STATUS_PROTOCOL.md): the status packet, the
   counter registers, the printer's job log, and what is known not to work,
   including the zero-length transfer above.

@@ -1,6 +1,7 @@
 # Builds the Debian 13 packages (amd64 and arm64) on every push to main or dev
-# and on every pull request; on a version tag (v1.2.3) also attaches them to a
-# GitHub release, and on dev to the "dev-build" prerelease.
+# and on every pull request, with the end-to-end test ("make e2e"); on a version
+# tag (v1.2.3) also attaches them to a GitHub release, and on dev to the
+# "dev-build" prerelease.
 name: Package
 
 on:
@@ -30,7 +31,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential pkg-config libpappl-dev libusb-1.0-0-dev libmosquitto-dev python3 dpkg-dev             ca-certificates git
+            build-essential pkg-config libpappl-dev libusb-1.0-0-dev libmosquitto-dev python3 dpkg-dev             ca-certificates git cups-ipp-utils
 
       - uses: actions/checkout@v4
 
@@ -46,6 +47,12 @@ jobs:
 
       - name: Build and test the package
         run: sh packaging/build-deb.sh "${{ steps.version.outputs.version }}"
+
+      # The application against a simulated USB printer (tests/test_e2e.py),
+      # built with MQTT as the package is, with no broker set.
+      - name: End-to-end test
+        timeout-minutes: 15
+        run: make e2e MQTT=yes
 
       - name: Show the package
         run: |

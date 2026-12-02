@@ -90,3 +90,50 @@ exists, a changed stream fails the test, and the log shows the new SHA-256
 of each page that changed.
 
 When the test fails, the streams of the build are in `build/encoder/`.
+
+# References of the end-to-end test
+
+`make e2e` (`tests/test_e2e.py`) starts the real application in a temporary
+folder, on a free port, with a simulated USB printer
+(`tests/fake_libusb.c`) in place of libusb: nothing is sent to any real
+printer. It adds the queue of that printer, checks over IPP its state and
+state reasons, supplies, page counter, firmware version, resolutions, print
+qualities and raster types, then sends one A6 page as PWG raster and one A5
+page as Apple raster, both made by the test. Each job must end `completed`,
+once the simulated printer has released it, and `build/lilo2check` must read
+what it received. `e2e.sha256` holds the SHA-256 of those two streams.
+
+One thing in a stream changes from one run to the next: the time the job was
+created, 4 bytes at offset 20 of the job header (`GDIJ`). The test checks it,
+then replaces it with zeros before the SHA-256.
+
+It needs a Linux machine with a C compiler, make, Python 3.9 or later, PAPPL,
+libusb's header, and `ipptool`:
+
+```
+sudo apt install build-essential pkg-config libpappl-dev libusb-1.0-0-dev cups-ipp-utils python3
+make e2e
+```
+
+`PKG_CONFIG` or `PKG_CONFIG_PATH` choose the PAPPL tested, which the test
+prints:
+
+```
+make e2e PKG_CONFIG_PATH=/opt/pappl/lib/pkgconfig
+```
+
+The streams must be the same with every PAPPL. `make e2e-references` rewrites
+`e2e.sha256`: only after an intended change of what is sent to the printer.
+
+The fake libusb is loaded in place of the real one, for PAPPL too. A libusb
+function it does not have stops the application when it is loaded; one that is
+not simulated, or a request the simulated printer does not expect (a register
+other than those the application reads, a zero-length transfer), aborts it and
+fails the test. A new libusb call in the application, or in a new PAPPL, has
+to be added to the fake.
+
+The test server listens on every address of the machine while it runs, and
+uses neither the settings, the state nor the local socket of an installed
+service. `SP211_E2E_KEEP=1` keeps its temporary folder (logs, bytes
+received); the last streams are in `build/e2e/*.prn`.
+

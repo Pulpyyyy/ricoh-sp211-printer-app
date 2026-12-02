@@ -5,7 +5,11 @@
 #   make            build sp211-printer-app (and the stream checker);
 #                   VERSION=x.y.z sets the version it announces
 #   make test       unit tests, no printer needed
+#   make e2e        end-to-end test of the application against a simulated
+#                   USB printer; needs PAPPL and ipptool (cups-ipp-utils)
 #   make references rewrite the encoder test references (tests/data/README.md)
+#   make e2e-references
+#                   rewrite those of the end-to-end test
 #   sudo make install
 #
 # Needs PAPPL (Debian/Ubuntu: libpappl-dev) and libusb-1.0 (libusb-1.0-0-dev);
@@ -81,6 +85,26 @@ test: build/test_status build/test_encoder build/lilo2check
 	python3 tests/test_encoder.py
 	python3 tests/test_raster_types.py
 
+# End-to-end test (tests/test_e2e.py), not part of "make test": it needs PAPPL.
+# The application is built again with tests/fake_libusb.c in place of libusb, as
+# a library of the same name that the loader takes instead of the real one,
+# also for libpappl. None of it goes into build/sp211-printer-app. PKG_CONFIG
+# and PKG_CONFIG_PATH choose the PAPPL tested. Always compiled again: make would
+# not see that they changed.
+E2E = build/e2e
+e2e: E2E_FLAGS =
+e2e-references: E2E_FLAGS = --update
+e2e e2e-references: build/lilo2check
+	mkdir -p $(E2E)
+	$(CC) $(CFLAGS) -fPIC -shared $(USB_CFLAGS) $(CPPFLAGS) $(LDFLAGS) \
+	    -Wl,-soname,libusb-1.0.so.0 -o $(E2E)/libusb-1.0.so.0 tests/fake_libusb.c -lpthread
+	$(CC) $(CFLAGS) $(VERSION_CFLAGS) -Isrc -I$(JBIG) $(PAPPL_CFLAGS) $(USB_CFLAGS) \
+	    $(MQTT_CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $(E2E)/sp211-e2e \
+	    $(APP_SRC) $(ENCODER) $(STATUS) \
+	    $(E2E)/libusb-1.0.so.0 $(PAPPL_LIBS) $(MQTT_LIBS) -lpthread
+	python3 tests/test_e2e.py $(E2E_FLAGS) \
+	    --libdir="$$($(PKG_CONFIG) --variable=libdir pappl)"
+
 # Only after an intended change of the encoder's output.
 references: build/test_encoder build/lilo2check
 	python3 tests/test_encoder.py --update
@@ -102,4 +126,4 @@ install: build/sp211-printer-app
 clean:
 	rm -rf build
 
-.PHONY: all test references install clean
+.PHONY: all test e2e e2e-references references install clean
