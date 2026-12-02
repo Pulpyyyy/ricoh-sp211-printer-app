@@ -71,12 +71,22 @@ history, a job left waiting in the spool, the TLS certificate (IPPS, HTTPS)
 and the web interface. Not tried on an installation in use, nor with Windows,
 macOS or phones.
 
+**A job that was waiting at the update is kept, but does not start by itself**
+(seen on the simulated printer). Once the update is done, resume the queue,
+even if it does not show as stopped:
+
+```
+sudo sp211-printer-app resume -d SP211
+```
+
+In the web interface, a queue that is not stopped only offers "Pause Printing":
+click it, then "Resume Printing". To drop the job instead, cancel it before.
+
 What changes with PAPPL 1.4.13 (from its sources):
 
-- the service also listens on IPv6, on the same port, not only on IPv4. The
-  web interface asks for no password unless you set one: if the machine has a
-  public IPv6 address, check that your firewall keeps the port closed to the
-  Internet;
+- nothing changes on the network by default: the service still listens on IPv4
+  only. PAPPL 1.4 would also listen on IPv6; that is now a setting, off unless
+  you turn it on (see [Network access](#network-access-ipv4-and-ipv6-on-request));
 - a queue that you stopped stays stopped after a restart (see
   [Printer that cannot be reached, and restarts](#printer-that-cannot-be-reached-and-restarts));
 - over IPP, `printer-uri-supported` and `uri-security-supported` give the URI
@@ -167,6 +177,33 @@ device files also need permissions that the container's root can use. This
 LXC setup has **not been tested yet** (the tests ran in an existing container
 that already had the printer).
 
+### Network access: IPv4, and IPv6 on request
+
+The service listens on port 631 on every **IPv4** address of the machine, as
+the release 1.0.0 does. To listen on IPv6 too, add this line to
+`/etc/default/sp211-printer-app` (the file does not list it), then run
+`sudo systemctl restart sp211-printer-app`:
+
+```
+LISTEN_IPV6=yes
+```
+
+`LISTEN_IPV6=no`, or no line, means IPv4 only (`true`/`false`, `on`/`off` and
+`1`/`0` are read too). On OpenWrt it is the `listen_ipv6` option of the `main`
+section. A server started by hand reads the environment variable of the same
+name. PAPPL's `listen-hostname` option has no effect in this application.
+
+**The web interface asks for no password** unless you set one, and anyone who
+reaches port 631 can print, change the settings and delete the printer. **Open
+that port to your local network only, never to the Internet.** Check this
+before you turn IPv6 on: a machine often has a public IPv6 address, which no
+router translation hides, so only a firewall keeps it closed.
+
+The local commands and the DNS-SD announcement do not depend on the setting.
+With IPv6 off, the machine's name may still resolve to an IPv6 address too,
+where the connection is refused; clients are expected to use IPv4 then (not
+checked with a client).
+
 ### On OpenWrt
 
 **Not tested yet.** The packages have not been built or tried on a router: all
@@ -244,8 +281,28 @@ point, which also exists in flash while the key is not mounted. The service
 does not start while that directory is missing. `sysupgrade` is told to keep
 `/etc/sp211-printer-app/` and the TLS certificate in `/etc/cups/ssl/`.
 
-**Network.** The application listens on every address of the router, and the
-package adds no firewall rule. Clients need 631/tcp (IPP, IPPS and the web
+**Network.** The application listens on every IPv4 address of the router, and
+on its IPv6 addresses only if you ask (see
+[Network access](#network-access-ipv4-and-ipv6-on-request)):
+
+```
+uci set sp211-printer-app.main.listen_ipv6='yes'
+uci commit sp211-printer-app
+reload_config
+```
+
+**The administration pages of the web interface (settings, buttons, adding and
+deleting printers) are served to the network, with no password** unless you set
+one. PAPPL 1.4 by itself would keep them for the router; the application opens
+them, as on Debian. Anyone who reaches port 631 can use them. Two more things
+apply here as on Debian: the only printers are on USB (a queue added by hand on
+a `socket://` address is accepted but never prints), and with the service
+stopped, `devices` or `add` start a private server that does not listen to the
+network and whose queues are not the service's: add the printer with the
+service running, and end a private server with `sp211-printer-app shutdown`.
+None of this has been tried on a router.
+
+The package adds no firewall rule. Clients need 631/tcp (IPP, IPPS and the web
 interface) and 5353/udp (mDNS): open them **on the LAN only, never on the
 WAN**. OpenWrt's default firewall configuration already accepts input from
 the `lan` zone, so it needs no new rule; check that yours does not accept
@@ -598,9 +655,18 @@ verified again with PAPPL 1.4.13**, which the packages now contain.
 | Cover open, jams in progress | not available: the printer does not transmit them |
 | PAPPL 1.4.13 in the Debian packages | tested with a simulated printer (encoder streams unchanged); not tested on the printer |
 | Update from PAPPL 1.3.1 and going back (see [Updating an installation](#updating-an-installation)) | tested with a simulated printer; not tried on an installation in use |
+| IPv4 only by default, IPv6 with `LISTEN_IPV6=yes` (see [Network access](#network-access-ipv4-and-ipv6-on-request)) | tested on the machine itself, with a simulated printer; not tried from another machine |
 | OpenWrt 25.12 and 24.10 packages | not tested yet: neither built nor tried on a router |
 
 ### Known limits
+
+IPv6 is off by default (`LISTEN_IPV6`, see
+[Network access](#network-access-ipv4-and-ipv6-on-request)): a client that has
+only IPv6 cannot reach the printer until it is turned on. The web interface has
+no password unless you set one.
+
+After an update, a job that was waiting stays until the queue is resumed (see
+[Updating an installation](#updating-an-installation)).
 
 The application has its own USB access (`src/sp211_usbdev.c`) in place of
 PAPPL's, for the `usb://` device URIs, which it builds the same way. PAPPL's
@@ -654,12 +720,14 @@ affected.
 
 ## Documentation
 
+- [CHANGELOG.md](CHANGELOG.md): what changes from one version to the next.
 - [tests/data/README.md](tests/data/README.md): the regression test of the
   print encoder (part of `make test`) and the end-to-end test (`make e2e`),
   and how to write their references.
 - `make e2e` runs the real application against a simulated USB printer
   (`tests/fake_libusb.c`, `tests/test_e2e.py`): it checks the attributes
-  announced over IPP, prints a PWG raster page and an Apple raster page, and
+  announced over IPP, prints a PWG raster page and an Apple raster page, checks
+  that `::1` answers only with `LISTEN_IPV6=yes`, and
   compares the bytes sent to the printer with references. It needs PAPPL,
   libusb's header and `ipptool` (`cups-ipp-utils`), no printer; `make test`
   still needs neither PAPPL nor libusb. The "Package" workflow runs it on

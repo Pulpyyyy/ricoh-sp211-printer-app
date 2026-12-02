@@ -64,6 +64,8 @@ start_service() {
 		-o state-file="$STATE_DIR/$NAME.state" \
 		-o log-file=- \
 		-o log-level="$log_level"
+	config_get value main listen_ipv6
+	[ -z "$value" ] || procd_append_param env "LISTEN_IPV6=$value"
 	for var in $SETTINGS; do
 		config_get value mqtt "$(echo "$var" | tr 'A-Z' 'a-z')"
 		[ -z "$value" ] || procd_append_param env "$var=$value"

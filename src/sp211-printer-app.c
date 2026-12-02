@@ -1184,6 +1184,26 @@ static const char *autoadd_cb(const char *device_info, const char *device_uri,
 
 /* ---- system ------------------------------------------------------------- */
 
+/* Whether the server also listens on IPv6 when LISTEN_IPV6 does not say. Not:
+ * the web interface asks for no password, and an IPv6 address is often reachable
+ * from the Internet. */
+#define LISTEN_IPV6_DEFAULT 0
+
+/* Listens on the network: IPv4, plus IPv6 if LISTEN_IPV6 says yes. The
+ * addresses are named because PAPPL's default (NULL) differs: IPv4 alone in
+ * 1.3.1, both in 1.4. PAPPL's "listen-hostname" option has no effect here: only
+ * the system callback that this one replaces reads it. */
+static void add_listeners(pappl_system_t *system) {
+  const char *value = getenv("LISTEN_IPV6");
+  int ipv6 = sp211_parse_bool(value, LISTEN_IPV6_DEFAULT);
+  if (ipv6 < 0) {
+    papplLog(system, PAPPL_LOGLEVEL_WARN, "LISTEN_IPV6 is neither yes nor no: ignored.");
+    ipv6 = LISTEN_IPV6_DEFAULT;
+  }
+  papplSystemAddListeners(system, "0.0.0.0");
+  if (ipv6) papplSystemAddListeners(system, "[::]");
+}
+
 static pappl_system_t *system_cb(int num_options, cups_option_t *options, void *data) {
   const char *val;
   const char *spooldir = cupsGetOption("spool-directory", num_options, options);
@@ -1231,7 +1251,7 @@ static pappl_system_t *system_cb(int num_options, cups_option_t *options, void *
                         cupsGetOption("auth-service", num_options, options), false);
   if (!system) return NULL;
 
-  if (!private_server) papplSystemAddListeners(system, NULL);
+  if (!private_server) add_listeners(system);
   if (hostname) papplSystemSetHostName(system, hostname);
   papplSystemSetPrinterDrivers(system, (int)COUNT(drivers), drivers, autoadd_cb, NULL,
                                driver_cb, data);
