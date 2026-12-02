@@ -87,6 +87,8 @@ class Installation(e2e.Run):
         usb = sorted(p for p in self.mapped() if "libusb" in os.path.basename(p))
         check(usb == [os.path.realpath(e2e.FAKE_USB)], f"libusb loaded: {usb}")
         print(f"upgrade: {name} started: {self.server_header()}")
+        # no setting: IPv4 alone, before and after the update
+        e2e.check_listeners(self, False)
 
 
 def attributes(run):
@@ -300,8 +302,9 @@ def test(run):
         wait_for(sent, 20, "")
         print(f"upgrade: the waiting job was printed by itself (queue state {state})")
     except Failure:
-        print(f"upgrade: the waiting job waits (queue state {state}): Resume-Printer")
-        ipp(run, "Resume-Printer")
+        # the command that README.md gives
+        print(f"upgrade: the waiting job waits (queue state {state}): resume -d {e2e.PRINTER}")
+        run.app("resume", "-d", e2e.PRINTER)
         wait_for(sent, 180, "the waiting job is not printed")
     check(run.received()[size:] == spooled, "the spooled job did not reach the printer as it was")
     idle(run)

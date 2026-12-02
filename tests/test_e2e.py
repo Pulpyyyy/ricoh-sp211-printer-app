@@ -377,6 +377,36 @@ def values(attributes, name):
     return [v.decode() if isinstance(v, bytes) else v for v in value]
 
 
+def has_ipv6_loopback():
+    try:
+        with socket.socket(socket.AF_INET6) as s:
+            s.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+def connects(host, port):
+    try:
+        socket.create_connection((host, port), 5).close()
+    except OSError:
+        return False
+    return True
+
+
+def check_listeners(run, ipv6):
+    """The server answers on its local socket and on IPv4, and on IPv6 only
+    if asked to."""
+    check(run.socket_answers(), "no answer on the local socket")
+    check(connects("127.0.0.1", run.port), "127.0.0.1: connection refused")
+    if not has_ipv6_loopback():
+        print("e2e: no ::1 on this machine: IPv6 listening NOT checked")
+        return
+    check(connects("::1", run.port) == ipv6,
+          f"::1: connection {'refused' if ipv6 else 'accepted'}")
+    print(f"e2e: 127.0.0.1 accepted, ::1 {'accepted' if ipv6 else 'refused'}")
+
+
 def check_printer(run):
     def state():
         a = ipp(run, "Get-Printer-Attributes")
@@ -475,6 +505,8 @@ def test(run):
     run.start()
     # before anything else uses a device: no real libusb
     run.check_libraries()
+    # LISTEN_IPV6 is not set: IPv4 alone
+    check_listeners(run, False)
     # PAPPL 1.4 asks the running server for its devices; 1.3 lists them itself
     devices = [d for d in run.app("devices").split() if d.startswith("usb://")]
     check(len(devices) == 1 and devices[0].startswith("usb://RICOH")
@@ -494,6 +526,16 @@ def test(run):
              "the printer is not idle after the jobs")
     run.stop()
     check(run.server.returncode == 0, f"the server ended with status {run.server.returncode}")
+
+    for value, ipv6 in (("yes", True), ("no", False)):
+        run.env["LISTEN_IPV6"] = value
+        run.start()
+        print(f"e2e: LISTEN_IPV6={value}")
+        check_listeners(run, ipv6)
+        if ipv6 and has_ipv6_loopback():
+            ipp(run, "Get-Printer-Attributes", host="[::1]")
+        run.stop()
+    del run.env["LISTEN_IPV6"]
 
     # With no server running, PAPPL 1.4 starts one of its own to list the
     # devices, which stays: the command's output must still end (app() waits

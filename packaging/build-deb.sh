@@ -54,7 +54,7 @@ install -m 644 homeassistant/blueprints/sp211_power.yaml "$STAGE/usr/share/$NAME
 # Documentation and licenses
 DOC=$STAGE/usr/share/doc/$NAME
 install -d "$DOC"
-install -m 644 README.md NOTICE.md docs/MQTT.md "$DOC/"
+install -m 644 README.md NOTICE.md CHANGELOG.md docs/MQTT.md "$DOC/"
 install -m 644 "$PAPPL/share/doc/pappl/LICENSE" "$DOC/PAPPL-LICENSE"
 install -m 644 "$PAPPL/share/doc/pappl/NOTICE" "$DOC/PAPPL-NOTICE"
 install -m 644 packaging/pappl/hostname.patch "$DOC/PAPPL-hostname.patch"

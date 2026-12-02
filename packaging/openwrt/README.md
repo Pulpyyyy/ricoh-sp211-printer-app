@@ -82,8 +82,9 @@ less than an hour after a start. Its output goes to the system log:
 
 The UCI file has two sections:
 
-- `main`: `spool_directory`, `server_port` (default 631) and `log_level`
-  (default `info`).
+- `main`: `spool_directory`, `server_port` (default 631), `log_level`
+  (default `info`) and `listen_ipv6` (`yes` to listen on IPv6 too; IPv4 only
+  without it). The service passes the latter to the program as `LISTEN_IPV6`.
 - `mqtt`: the settings of `/etc/default/sp211-printer-app` in the Debian
   package, with the same names in lower case (`mqtt_host` for `MQTT_HOST`).
   Each option that is set and not empty goes to the program as the
@@ -107,10 +108,26 @@ without its comments.
 script and of the `mqtt` section are the same. It needs only a POSIX shell,
 so it can run in CI: `sh packaging/openwrt/check-settings.sh`.
 
+### What the network can do
+
+None of this has been tried on a device.
+
+- **The administration pages of the web interface are served to the network,
+  with no password** unless one is set: settings, buttons, adding and deleting
+  printers. PAPPL 1.4 would serve them to the device only; the program asks for
+  the remote pages (`PAPPL_SOPTIONS_WEB_REMOTE`), as on Debian. Anyone who
+  reaches port 631 can use them.
+- **The only printers are on USB.** PAPPL's network and file device types are
+  replaced by ones that find and open nothing: a queue added by hand on a
+  `socket://` address is accepted, but never prints.
+- **With the service stopped**, `devices` or `add` start a private server that
+  does not listen to the network and stays until `sp211-printer-app shutdown`.
+  Its queues are not the service's: add the printer with the service running.
+
 ### Firewall
 
-The package adds no firewall rule. PAPPL listens on every address of the
-device. Clients need:
+The package adds no firewall rule. The program listens on every IPv4 address of
+the device, and on its IPv6 addresses only with `listen_ipv6`. Clients need:
 
 - **631/tcp**: IPP, IPPS and the web interface.
 - **5353/udp**: mDNS (Avahi), so that clients find the printer.
